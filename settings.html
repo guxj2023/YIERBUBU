@@ -80,6 +80,30 @@
             </div>
             <p id="linux-input-status" role="status" hidden></p>
           </section>
+          <section id="stats" aria-labelledby="stats-title">
+            <h2 id="stats-title">使用统计</h2>
+            <div class="stats-today">
+              <div class="stat"><output id="stat-keys">0</output><span>按键</span></div>
+              <div class="stat"><output id="stat-clicks">0</output><span>点击</span></div>
+              <div class="stat"><output id="stat-scrolls">0</output><span>滚轮</span></div>
+              <div class="stat"><output id="stat-distance">0 m</output><span>鼠标移动</span></div>
+            </div>
+            <div class="stats-charts">
+              <figure>
+                <figcaption>近 7 日按键</figcaption>
+                <canvas id="chart-week" width="440" height="120" aria-label="近 7 日按键柱状图"></canvas>
+              </figure>
+              <figure>
+                <figcaption>24 小时分布（近 7 日）</figcaption>
+                <canvas id="chart-hours" width="440" height="150" aria-label="按星期和小时的按键热力图"></canvas>
+              </figure>
+              <figure>
+                <figcaption>常用键</figcaption>
+                <ol id="stat-top-keys" class="top-keys"></ol>
+              </figure>
+            </div>
+            <p id="stats-note">只在本机记录计数，不记录按键内容。</p>
+          </section>
         </fieldset>
         <p role="status" id="settings-status" hidden></p>
       </form>

@@ -11,6 +11,8 @@ mod dock_menu;
 mod game_mode;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+#[cfg(any(windows, target_os = "macos"))]
+mod stats;
 
 fn main() {
     #[cfg(windows)]
@@ -42,6 +44,8 @@ fn main() {
             linux_presentation::present_pet_frame,
             #[cfg(windows)]
             game_mode::restart_in_game_mode,
+            #[cfg(any(windows, target_os = "macos"))]
+            stats::get_input_stats,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -86,6 +90,8 @@ fn main() {
         })
         .build(tauri::generate_context!())
         .expect("failed to build YIERBUBU");
+    #[cfg(any(windows, target_os = "macos"))]
+    stats::setup(&app.handle());
     #[cfg(target_os = "macos")]
     let app = desktop::with_launch_policy(app);
     app.run(|app, event| {
@@ -111,6 +117,8 @@ fn main() {
                 input.stop();
             }
             desktop::flush_settings(app);
+            #[cfg(any(windows, target_os = "macos"))]
+            stats::flush_on_exit(app);
         }
     });
 }

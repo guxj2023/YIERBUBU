@@ -38,6 +38,21 @@ export interface PetSettings {
 }
 
 export type MacosInputStatus = 'running' | 'paused' | 'needsPermission' | 'unavailable' | 'unsupported';
+export interface DayStats {
+  keys: number;
+  leftClicks: number;
+  rightClicks: number;
+  otherClicks: number;
+  scrolls: number;
+  mousePx: number;
+  perKey: Record<string, number>;
+  keysByHour: number[];
+}
+
+export interface InputStats {
+  days: Record<string, DayStats>;
+}
+
 export type LinuxInputStatus = 'running' | 'wayland' | 'unavailable';
 
 declare global {

@@ -230,6 +230,14 @@ struct CallbackState {
 
 impl CallbackState {
     fn handle(&self, event_type: CGEventType, event: &CGEvent) {
+        // 统计在 input_enabled 门控之外：设置页打开、桌宠暂停时也照常累计。
+        match event_type {
+            CGEventType::LeftMouseDown => crate::stats::record_click(&self.app, true, false),
+            CGEventType::RightMouseDown => crate::stats::record_click(&self.app, false, true),
+            CGEventType::OtherMouseDown => crate::stats::record_click(&self.app, false, false),
+            CGEventType::ScrollWheel => crate::stats::record_scroll(&self.app),
+            _ => {}
+        }
         if !self.app.state::<Desktop>().input_enabled() {
             self.reset_mouse();
             return;

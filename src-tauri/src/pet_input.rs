@@ -33,6 +33,20 @@ enum PetAction {
 
 impl PetAction {
     fn emit(&self, app: &AppHandle) {
+        // 统计只记计数；在 input_enabled 门控之外，设置页打开时也照常累计。
+        #[cfg(target_os = "macos")]
+        if let PetAction::Key { code, down: true } = self {
+            crate::stats::record_key(app, code);
+        }
+        #[cfg(windows)]
+        if let PetAction::BackgroundKey { code, down: true } = self {
+            crate::stats::record_key(app, code);
+        }
+        // stats 只在 windows/macos 编（见 main.rs 的 mod 声明），这里要跟着。
+        #[cfg(any(windows, target_os = "macos"))]
+        if let PetAction::Mouse { dx, dy } = self {
+            crate::stats::record_mouse(app, *dx, *dy);
+        }
         let _ = app.emit_to(EventTarget::window("main"), "pet-input", self);
     }
 }

@@ -1,6 +1,8 @@
 import './settings.css';
+import { startStatsPanel } from './statsPanel';
 import { tauri, type LinuxInputStatus, type MacosInputStatus, type PetPreferences, type PetSettings, type PreferenceChange } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
+import { visibleCharacter } from './characters';
 
 const form = document.querySelector<HTMLFormElement>('#settings')!;
 const fields = document.querySelector<HTMLFieldSetElement>('#settings-fields')!;
@@ -63,7 +65,8 @@ function displayPreferences(preferences: PetPreferences, autostart: boolean, ove
       continue;
     }
     const value = preferences[input.name as keyof PetPreferences];
-    input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
+    const expected = input.name === 'character' ? visibleCharacter(value) : value;
+    input.checked = input.type === 'radio' ? input.value === String(expected) : value === true;
   }
 }
 
@@ -170,7 +173,7 @@ function preferenceFor(input: EventTarget | null): PreferenceChange | undefined 
   if (!(input instanceof HTMLInputElement)) return;
   switch (input.name) {
     case 'character':
-      return { kind: 'character', value: input.value === '布布' ? '布布' : '一二' };
+      return { kind: 'character', value: visibleCharacter(input.value) };
     case 'alwaysOnTop':
       return { kind: 'alwaysOnTop', value: input.checked };
     case 'keyProjection':
@@ -218,3 +221,4 @@ form.addEventListener('change', (event) => {
 });
 
 void loadSettings();
+startStatsPanel();
