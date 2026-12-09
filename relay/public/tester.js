@@ -3,12 +3,13 @@
 // hello → state → op / anim。
 
 import { CHARACTERS, LAYOUTS, LAYOUT_KEYS, escapeHtml, sharecode, socketUrl } from './shared.js';
+import { createMirrorBot } from './mirror.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「左键点击」，
 // 工作台以前发裸的「左键」，接收端只能两样都认。现在统一成前一种。
 const MOUSE_OPS = [
   ['左键', '左键点击'], ['右键', '右键点击'], ['中键', '中键点击'],
-  ['滚轮', '滚轮'], ['移动', '移动鼠标 +12,-4'],
+  ['滚轮', '滚轮'], ['移动', '移动鼠标 +6,-2'],
 ];
 // 揉头 / 捏脸：真实客户端按下时发一串 touch 帧，这里照抄一段。
 // target=self 是"我摸我自己的宠物"（对方在他的对方窗口里看到），
@@ -50,7 +51,7 @@ const KEY_OPS = [
 ];
 // 分组只是为了让面板好读；两行分开是因为角色专属动作要标出来是谁的。
 const ANIMS = [
-  ['吃泡面', 'noodle'], ['吃鸡腿', 'drumstick'], ['喝茶', 'tea'], ['奶茶', 'boba'], ['钓鱼', 'fishing'],
+  ['吃泡面', 'noodle'], ['吃鸡腿', 'drumstick'], ['喝茶', 'tea'], ['奶茶', 'boba'], ['摸鱼', 'fishing'],
   ['伸懒腰', 'stretch'], ['睡觉', 'sleep'], ['玩手机', 'phone'],
   ['吹口哨', 'whistle'],
   // 角色专属：补妆只有一二，抠鼻子只有布布。客户端会按对端角色再筛一次。
@@ -85,6 +86,7 @@ let botSeq = 0;
 const T = {
   room: document.getElementById('t-room'),
   add: document.getElementById('t-add'),
+  mirror: document.getElementById('t-mirror'),
   bots: document.getElementById('s-bots'),
   list: document.getElementById('t-bots'),
 };
@@ -285,6 +287,18 @@ function start() {
   T.room.value = 'yierbubu';
 
   T.add.addEventListener('click', createBot);
+  T.mirror.addEventListener('click', () => {
+    createMirrorBot({
+      list: T.list,
+      roomInput: T.room,
+      bots,
+      seq: ++botSeq,
+      onEmpty: () => {
+        T.list.innerHTML = '<div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div>';
+      },
+      refreshGlobal,
+    });
+  });
 
   // 目标成员会变（谁来谁走），隔几秒对一次；不然点"揉他的头"时还没有 id。
   void refreshPeerTarget();

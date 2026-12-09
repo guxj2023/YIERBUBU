@@ -49,6 +49,12 @@ const contactProgress = 0.75;
 const minTapProgress = 0.94;
 const changeKeySeconds = 0.06;
 const mouseIdleDelayMs = 350;
+/**
+ * 远端手势的过期时间。发送侧按住不动时会每 200ms 发一次心跳（touchRelay.ts），
+ * 这里只要明显大于心跳间隔，就不会在按住时误松手；对端真断线了，400ms 后手势
+ * 自动停，不会卡在脸上。
+ */
+const touchTtlMs = 400;
 /** 对端点击的按下时长：只看得到一下，长了像卡住。 */
 const mouseButtonPressMs = 120;
 const keyReleaseForMouse = 0.38;
@@ -342,6 +348,10 @@ export async function createPetScene(
     ? layoutControl.value
     : defaultKeyboardLayout;
   const mouse = { ...mouseHomeFor(initialLayout) };
+  /// 对方窗口的鼠标走"目标 + 逼近"：帧间隔 50ms，直接赋值就是一格一格跳。
+  /// 本机事件密（16ms 一次），瞬时赋值反而是对的，所以只在对端窗口启用。
+  const mouseGoal = { ...mouse };
+  let mouseGliding = options.local ? 0 : 1;
   const workstation = {
     pressDepths: depths,
     mouse,
@@ -1461,9 +1471,10 @@ export async function createPetScene(
     }
 
     const handsMoving = updateScene(seconds);
+    const glidingMouse = glideMouse(seconds);
     const idleEntering = !isHidden() && activeIdle !== null
       && time - activeIdle.startedAt < idleEnterDuration(activeIdle.kind);
-    if (!isHidden() && (canvasProjections.length || mouseClickEffects.length || keysMoving || mouseButtonsMoving || handsMoving || sweat || idleExit || idleEntering || pendingSleep || characterSwitch || entranceStartedAt !== null)
+    if (!isHidden() && (canvasProjections.length || mouseClickEffects.length || keysMoving || mouseButtonsMoving || handsMoving || glidingMouse || sweat || idleExit || idleEntering || pendingSleep || characterSwitch || entranceStartedAt !== null)
       || (exitStartedAt !== null && performance.now() - exitStartedAt < exitMs)) {
       scheduleMotion();
     }
@@ -1665,11 +1676,33 @@ export async function createPetScene(
       const dx = direction * deltaX * scene.width / Math.max(1, canvas.clientWidth) * 0.18;
       const dy = direction * deltaY * scene.height / Math.max(1, canvas.clientHeight) * 0.18;
       const home = mouseHomeFor(workstation.keyboardLayout);
-      mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
-      mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
+      if (options.local) {
+        mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
+        mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
+      } else {
+        // 对端：把这一步加到目标上，实际位置由 animate 逐帧逼近。
+        mouseGoal.x = Math.max(home.x - 10, Math.min(home.x + 10, mouseGoal.x + dx));
+        mouseGoal.y = Math.max(home.y - 12, Math.min(home.y + 12, mouseGoal.y + dy));
+        mouseGliding = 1;
+      }
     }
     refreshMouseIdleTimer();
     scheduleMotion();
+  }
+
+  /** 每帧把鼠标往目标挪一点。对端帧稀（50ms），这样看是滑过去的，不是跳的。 */
+  function glideMouse(seconds: number): boolean {
+    if (!mouseGliding) return false;
+    const blend = 1 - Math.exp(-22 * seconds);
+    mouse.x += (mouseGoal.x - mouse.x) * blend;
+    mouse.y += (mouseGoal.y - mouse.y) * blend;
+    if (Math.abs(mouseGoal.x - mouse.x) < 0.05 && Math.abs(mouseGoal.y - mouse.y) < 0.05) {
+      mouse.x = mouseGoal.x;
+      mouse.y = mouseGoal.y;
+      mouseGliding = 0;
+      return false;
+    }
+    return true;
   }
 
   /** 手势跟手：揉头和捏脸共用，主窗和对方窗口都走这里。
@@ -2036,7 +2069,7 @@ export async function createPetScene(
     void onPeerTouch((payload) => {
       // 落在“我的宠物”上的手势才归主窗口；对方揉他自己那只由对方窗口负责。
       if (payload.target !== 'peer') return;
-      const state = { x: payload.x, y: payload.y, expires: payload.on ? performance.now() + 400 : 0 };
+      const state = { x: payload.x, y: payload.y, expires: payload.on ? performance.now() + touchTtlMs : 0 };
       if (payload.kind === 'rub') remoteRub = state;
       else remotePinch = state;
       scheduleMotion();
@@ -2174,14 +2207,12 @@ export async function createPetScene(
 
   function setRemoteTouch(target: 'head' | 'cheek', x: number, y: number, on: boolean): void {
     const state = on
-      ? { x, y, expires: performance.now() + touchTtlMsForRemote }
+      ? { x, y, expires: performance.now() + touchTtlMs }
       : null;
     if (target === 'head') remoteRub = state;
     else remotePinch = state;
     scheduleMotion();
   }
-
-  const touchTtlMsForRemote = 400;
 
   return {
     hold,

@@ -57,7 +57,7 @@ function applyOp(scene: PetScene, op: string): void {
 
   if (op.startsWith('移动鼠标')) {
     const match = /([+-]\d+),([+-]\d+)/.exec(op);
-    if (match) scene.moveMouse(Number(match[1]) * 0.6, Number(match[2]) * 0.6);
+    if (match) scene.moveMouse(Number(match[1]), Number(match[2]));
     return;
   }
   // 点击：op 里带的是哪个键就演哪个键。

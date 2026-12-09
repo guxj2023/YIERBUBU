@@ -3,12 +3,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, EventTarget};
 
-/// 鼠标移动一秒几十次，直接上报会把按键流水刷掉。400ms 记一条带位移的即可。
-const MOUSE_OP_THROTTLE_MS: u64 = 400;
+/// 鼠标移动的上报间隔。这个值同时决定对方看到的手有多顺：
+/// 400ms 是 2.5 步/秒，看着像一伸一伸；50ms 是 20 步/秒，连续移动基本顺了。
+/// 状态页不怕高频 —— 同项会合并成 ×N 计数。
+const MOUSE_OP_INTERVAL_MS: u64 = 50;
 /// 滚轮一次能产生几十个事件，不节流会瞬间占满状态页的窗口。250ms 记一条。
 const SCROLL_OP_THROTTLE_MS: u64 = 250;
 static LAST_MOUSE_OP_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SCROLL_OP_MS: AtomicU64 = AtomicU64::new(0);
+/// 两个上报点之间累积的位移。发瞬时增量会丢掉中间的移动 —— 快速划一下，
+/// 对方只看到几个零散的小步；发累计量才能还原轨迹。
+static PENDING_DX: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PENDING_DY: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -31,12 +37,23 @@ pub(crate) fn note_mouse_scroll(app: &AppHandle) {
 }
 
 pub(crate) fn note_mouse_move(app: &AppHandle, dx: f64, dy: f64) {
+    // 位移先累加（定点数，原子加法没有 f64 版本），到点一起发。
+    PENDING_DX.fetch_add(dx.round() as i64, Ordering::Relaxed);
+    PENDING_DY.fetch_add(dy.round() as i64, Ordering::Relaxed);
     let now = unix_ms();
-    if now.saturating_sub(LAST_MOUSE_OP_MS.load(Ordering::Relaxed)) < MOUSE_OP_THROTTLE_MS {
+    if now.saturating_sub(LAST_MOUSE_OP_MS.load(Ordering::Relaxed)) < MOUSE_OP_INTERVAL_MS {
         return;
     }
     LAST_MOUSE_OP_MS.store(now, Ordering::Relaxed);
-    crate::net::note_operation(app, &format!("移动鼠标 {:+.0},{:+.0}", dx, dy));
+    let total_dx = PENDING_DX.swap(0, Ordering::Relaxed);
+    let total_dy = PENDING_DY.swap(0, Ordering::Relaxed);
+    if total_dx == 0 && total_dy == 0 {
+        return;
+    }
+    crate::net::note_operation(
+        app,
+        &format!("移动鼠标 {:+},{:+}", total_dx, total_dy),
+    );
 }
 
 #[cfg(target_os = "macos")]

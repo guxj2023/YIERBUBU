@@ -26,7 +26,16 @@ export interface TouchPayload {
 
 /** 拖拽时约 30 Hz；只位移不发，攒到下一个节拍一起发。 */
 const minGapMs = 33;
-const lastSent = new Map<string, { x: number; y: number; on: boolean; at: number }>();
+/**
+ * 按住不动时的心跳间隔。对端给远端手势设了 400ms 的过期兜底（防止对端断线后
+ * 手势卡在脸上），按住不动时位移和 on 都不变，纯去重会让帧停发 —— 对端 400ms 后
+ * 自动松手，表现为「本方一直捏着，对方看捏一下就放」。
+ *
+ * 心跳不能依赖渲染循环：手停了、鼠标也不动时渲染循环会停，所以这里自己起定时器。
+ */
+const holdHeartbeatMs = 200;
+interface Sent { x: number; y: number; on: boolean; at: number }
+const lastSent = new Map<string, Sent>();
 
 export function sendTouch(target: TouchTarget, kind: TouchKind, x: number, y: number, on: boolean, to?: string): void {
   const key = `${target}:${kind}:${to ?? ''}`;
@@ -35,12 +44,45 @@ export function sendTouch(target: TouchTarget, kind: TouchKind, x: number, y: nu
   if (previous) {
     const moved = Math.abs(previous.x - x) > 0.4 || Math.abs(previous.y - y) > 0.4;
     const toggled = previous.on !== on;
-    // 抬手必须立刻发，否则对端会一直捏着；位移攒到节拍点再发。
-    if (!toggled && (!moved || now - previous.at < minGapMs)) return;
+    // 抬手必须立刻发，否则对端会一直捏着；位移攒到节拍点再发；按住不动靠心跳。
+    // 松手之后调用方每帧还会发 on:false（手势已结束），那种重复帧直接吞掉。
+    if (!toggled && (moved ? now - previous.at < minGapMs : on ? now - previous.at < holdHeartbeatMs : true)) return;
   }
   lastSent.set(key, { x, y, on, at: now });
   void tauri?.core.invoke('send_companion_touch', { target, kind, x, y, on, to: to ?? null }).catch(() => {});
+  armHeartbeat(target, kind, x, y, on, to);
 }
+
+/** 按住期间每 holdHeartbeatMs 重发一次同样的帧，给对端的 TTL 续期。 */
+function armHeartbeat(target: TouchTarget, kind: TouchKind, x: number, y: number, on: boolean, to?: string): void {
+  const key = `${target}:${kind}:${to ?? ''}`;
+  const existing = heartbeats.get(key);
+  if (!on) {
+    if (existing) {
+      window.clearTimeout(existing);
+      heartbeats.delete(key);
+    }
+    return;
+  }
+  if (existing) return;
+  const beat = () => {
+    heartbeats.delete(key);
+    const current = lastSent.get(key);
+    // 还按着就续一帧并安排下一次；松手了（或期间有位移帧刷新过时间戳）就停。
+    if (!current?.on) return;
+    const now = performance.now();
+    if (now - current.at >= holdHeartbeatMs) {
+      lastSent.set(key, { x: current.x, y: current.y, on: true, at: now });
+      void tauri?.core.invoke('send_companion_touch',
+        { target, kind, x: current.x, y: current.y, on: true, to: to ?? null }).catch(() => {});
+    }
+    armHeartbeat(target, kind, current.x, current.y, true, to);
+  };
+  const timer = window.setTimeout(beat, holdHeartbeatMs);
+  heartbeats.set(key, timer);
+}
+
+const heartbeats = new Map<string, number>();
 
 export async function onPeerTouch(callback: (payload: TouchPayload) => void): Promise<void> {
   const petWindow = tauri?.window.getCurrentWindow();

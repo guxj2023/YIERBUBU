@@ -33,6 +33,8 @@ const MIME = {
 
 // 状态页是只读观察者：不进房间、不算在线成员，只在状态变化时收一份快照。
 const watchers = new Set();
+// 镜像测试的观察口：收房间里的原始帧（测试台的「镜像」虚拟用户从这里拿）。
+const frameWatchers = new Set();
 
 // 离线 IP 库，只装 IPv4（内置双栈 48MB，IPv6 用不上）。
 let geo = null;
@@ -106,11 +108,16 @@ wss.on('connection', (socket, req) => {
   socket.on('pong', () => {
     socket.isAlive = true;
   });
-  socket.on('close', () => watchers.delete(socket));
+  socket.on('close', () => {
+    watchers.delete(socket);
+    frameWatchers.delete(socket);
+  });
   socket.clientRegion = regionOf(socket.clientIp);
   attach(socket, {
     onChange: pushSnapshot,
     onWatch: (s) => watchers.add(s),
+    onFrames: (s) => frameWatchers.add(s),
+    frameWatchers,
     startedAt,
     clientIp: socket.clientIp,
     clientRegion: socket.clientRegion,

@@ -24,7 +24,7 @@ export function render(data) {
 
   els.list.innerHTML = data.detail.length
     ? data.detail.map((room) => '<section class="room"><h2 class="room-title">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
-        ? room.members.map((m) => renderMember(m, data)).join('')
+        ? '<div class="members">' + room.members.map((m) => renderMember(m, data)).join('') + '</div>'
         : '<div class="empty">房间里暂时没有人</div>') + '</section>').join('')
     : '<div class="empty">还没有人连上来</div>';
 
@@ -33,8 +33,18 @@ export function render(data) {
 function renderMember(m, data) {
   const who = m.character === '布布' ? '布' : '一';
   const avatarClass = m.character === '布布' ? 'bot-avatar bubu' : 'bot-avatar';
-  const events = (m.events || []).length
-    ? m.events.map((e) => '<div><span class="at">' + clock(e.at) + '</span>' +
+  // 鼠标移动是高频事件（20 条/秒），把流水刷成一片。折叠成一条汇总，
+  // 只在最近一次移动里显示；真正想看轨迹就去虚拟用户的操作按钮那边。
+  const all = m.events || [];
+  const moveCount = all.filter((e) => e.kind === 'op' && e.text.startsWith('移动鼠标'))
+    .reduce((n, e) => n + (e.count || 1), 0);
+  const shown = all.filter((e) => !(e.kind === 'op' && e.text.startsWith('移动鼠标')));
+  if (moveCount > 0) {
+    const lastMove = [...all].reverse().find((e) => e.kind === 'op' && e.text.startsWith('移动鼠标'));
+    if (lastMove) shown.push({ ...lastMove, count: moveCount });
+  }
+  const events = shown.length
+    ? shown.map((e) => '<div><span class="at">' + clock(e.at) + '</span>' +
         '<span class="ev-kind ev-' + escapeHtml(e.kind) + '">' + (KIND_TEXT[e.kind] || e.kind) + '</span>' +
         escapeHtml(e.text) +
         (e.count > 1 ? ' <span class="count">×' + e.count + '</span>' : '') + '</div>').join('')

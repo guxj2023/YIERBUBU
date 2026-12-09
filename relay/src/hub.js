@@ -99,12 +99,21 @@ const HANDLERS = {
 /** 这些帧会改成员状态，处理后要给状态页推快照。 */
 const MUTATING = new Set(['op', 'anim', 'animOff', 'touch', 'state']);
 
+/** 镜像订阅者要的是原始帧：把客户端发来的帧原样再转一份（补上发送者 id）。 */
+function mirror(frameWatchers, member, frame) {
+  if (!frameWatchers?.size) return;
+  const out = JSON.stringify({ ...frame, id: member.id });
+  for (const socket of frameWatchers) {
+    if (socket.readyState === socket.OPEN) socket.send(out);
+  }
+}
+
 /**
  * 给一条 WebSocket 挂上帧处理。
  *   onChange  —— 房间成员或操作流水变了，调用方据此推快照给状态页
  *   startedAt —— 服务启动时间，算 uptime 用
  */
-function attach(socket, { onChange, onWatch, startedAt, clientIp, clientRegion }) {
+function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, clientIp, clientRegion }) {
   let member = null;
 
   function drop() {
@@ -139,8 +148,10 @@ function attach(socket, { onChange, onWatch, startedAt, clientIp, clientRegion }
     }
 
     // 状态页连上来只订阅快照，不握手进房间，不会被当成桌宠成员。
+    // frames:true 的话再把房间里的原始帧也转一份（镜像测试用）。
     if (frame.t === 'watch') {
-      onWatch?.(socket);
+      if (frame.frames) onFrames?.(socket);
+      else onWatch?.(socket);
       socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt) }));
       return;
     }
@@ -152,6 +163,7 @@ function attach(socket, { onChange, onWatch, startedAt, clientIp, clientRegion }
 
     const handler = HANDLERS[frame.t];
     if (!handler) return;
+    mirror(frameWatchers, member, frame);
     handler(member, frame);
     if (MUTATING.has(frame.t)) onChange();
   });

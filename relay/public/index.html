@@ -20,18 +20,19 @@
   </header>
   <div class="workspace">
     <aside class="panel side">
+      <div class="panel-head"><h2>房间里的人</h2><span class="hint" id="sub">正在连接</span></div>
+      <div class="panel-body" id="rooms"></div>
+    </aside>
+    <main class="panel main">
       <div class="panel-head">
         <h2>虚拟用户</h2>
         <div class="tools tester-head">
           <input id="t-room" placeholder="房间码" value="" aria-label="房间码">
           <button id="t-add" class="primary">新建</button>
+          <button id="t-mirror" title="以另一个身份原样转发某人的消息">镜像</button>
         </div>
       </div>
       <div class="panel-body" id="t-bots"><div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div></div>
-    </aside>
-    <main class="panel main">
-      <div class="panel-head"><h2>房间里的人</h2><span class="hint" id="sub">正在连接</span></div>
-      <div class="panel-body" id="rooms"></div>
     </main>
   </div>
 </div>
