@@ -2,6 +2,8 @@ import type { Character } from './bearScene';
 import type { KeyboardLayout } from './keyboard';
 
 interface PetWindow {
+  /** 窗口标签。陪伴模式下每个对端一个窗口，形如 peer-<id>。 */
+  label: string;
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
 }
 

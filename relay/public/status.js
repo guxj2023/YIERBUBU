@@ -1,0 +1,89 @@
+// 状态页：房间里的人、各自最近的操作、右侧事件流。
+// 优先走 WebSocket 实时推送，断线时退回 3 秒一次的轮询。
+
+import { clock, escapeHtml, human, sharecode, socketUrl } from './shared.js';
+
+const els = {
+  rooms: document.getElementById('s-rooms'),
+  online: document.getElementById('s-online'),
+  uptime: document.getElementById('s-uptime'),
+  sub: document.getElementById('sub'),
+  list: document.getElementById('rooms'),
+};
+
+let live = false;
+
+/** 事件类别在流水里的标签。 */
+const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
+
+export function render(data) {
+  els.rooms.textContent = data.rooms;
+  els.online.textContent = data.members;
+  els.uptime.textContent = human(data.uptimeMs);
+  els.sub.textContent = live ? '实时' : '轮询';
+
+  els.list.innerHTML = data.detail.length
+    ? data.detail.map((room) => '<section class="room"><h2 class="room-title">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
+        ? room.members.map((m) => renderMember(m, data)).join('')
+        : '<div class="empty">房间里暂时没有人</div>') + '</section>').join('')
+    : '<div class="empty">还没有人连上来</div>';
+
+}
+
+function renderMember(m, data) {
+  const who = m.character === '布布' ? '布' : '一';
+  const avatarClass = m.character === '布布' ? 'bot-avatar bubu' : 'bot-avatar';
+  const events = (m.events || []).length
+    ? m.events.map((e) => '<div><span class="at">' + clock(e.at) + '</span>' +
+        '<span class="ev-kind ev-' + escapeHtml(e.kind) + '">' + (KIND_TEXT[e.kind] || e.kind) + '</span>' +
+        escapeHtml(e.text) +
+        (e.count > 1 ? ' <span class="count">×' + e.count + '</span>' : '') + '</div>').join('')
+    : '<div class="empty">还没有事件</div>';
+  const idle = m.idle
+    ? '<div class="member-now">' + escapeHtml((data.idleText || {})[m.idle.kind] || m.idle.kind) + '</div>'
+    : '';
+  const layout = m.keyboardLayout ? m.keyboardLayout + '键 · ' : '';
+  const ip = m.ip
+    ? '<span class="ip">' + escapeHtml(m.region ? m.region + ' ' + m.ip : m.ip) + '</span>'
+    : '';
+  return '<div class="member">' +
+    '<span class="' + avatarClass + '">' + who + '</span>' +
+    '<div class="member-name"><span class="status-dot"></span>' + escapeHtml(m.nickname) + '</div>' +
+    '<div class="member-meta">' + layout + human(m.connectedMs) + ip + '</div>' +
+    idle +
+    '<div class="member-ops">' + events + '</div>' +
+    '</div>';
+}
+
+async function tick() {
+  try {
+    const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
+    render(await res.json());
+  } catch {
+    els.sub.textContent = '读取失败';
+  }
+}
+
+function watch() {
+  const socket = new WebSocket(socketUrl());
+  socket.onopen = () => {
+    live = true;
+    socket.send(JSON.stringify({ t: 'watch' }));
+  };
+  socket.onmessage = (event) => {
+    try {
+      const frame = JSON.parse(event.data);
+      if (frame.t === 'snapshot') render(frame.data);
+    } catch { /* 忽略坏帧 */ }
+  };
+  socket.onclose = () => {
+    live = false;
+    els.sub.textContent = '重连中';
+    setTimeout(watch, 3000);
+  };
+  socket.onerror = () => socket.close();
+}
+
+tick();
+watch();
+setInterval(() => { if (!live) tick(); }, 3000);

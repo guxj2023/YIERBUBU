@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>桌宠中继工作台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script async src="https://cdn.jsdelivr.net/npm/@tencent-ai/workbuddy-analytics@latest/lib/analytics.global.js"></script>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"></span>桌宠中继</div>
+    <div class="stats">
+      <span>房间 <b id="s-rooms">0</b></span>
+      <span>在线 <b id="s-online">0</b></span>
+      <span>虚拟 <b id="s-bots">0</b></span>
+      <span>运行 <b id="s-uptime">-</b></span>
+    </div>
+  </header>
+  <div class="workspace">
+    <aside class="panel side">
+      <div class="panel-head">
+        <h2>虚拟用户</h2>
+        <div class="tools tester-head">
+          <input id="t-room" placeholder="房间码" value="" aria-label="房间码">
+          <button id="t-add" class="primary">新建</button>
+        </div>
+      </div>
+      <div class="panel-body" id="t-bots"><div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div></div>
+    </aside>
+    <main class="panel main">
+      <div class="panel-head"><h2>房间里的人</h2><span class="hint" id="sub">正在连接</span></div>
+      <div class="panel-body" id="rooms"></div>
+    </main>
+  </div>
+</div>
+<script type="module" src="/status.js"></script>
+<script type="module" src="/tester.js"></script>
+</body>
+</html>

@@ -1,0 +1,108 @@
+/* 按键投影的样式。主窗和对方窗口共用，所以单独成文件。 */
+#key-projections {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  --key-rise: min(10cqw, 64px);
+}
+
+.key-projection-origin {
+  position: absolute;
+  --keycap-scale: 1.8;
+  --beam: #fff;
+  --beam-shadow: #adbac8;
+  --beam-core: color-mix(in srgb, var(--beam) 82%, white);
+}
+
+.key-projection-beam {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: calc(7.8cqw + var(--key-width) * .065cqw);
+  height: calc(var(--key-rise) + 1cqw);
+  filter: drop-shadow(0 0 4px var(--beam-shadow)) drop-shadow(0 0 7px var(--beam));
+  transform-origin: 50% 100%;
+  animation: key-projection-beam 890ms ease-out both;
+}
+
+.key-projection-beam::before,
+.key-projection-beam::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.key-projection-beam::before {
+  clip-path: polygon(44% 100%, 56% 100%, 100% 0%, 0% 0%);
+  background: linear-gradient(to top, var(--beam) 4%, color-mix(in srgb, var(--beam) 90%, transparent) 42%, transparent);
+}
+
+.key-projection-beam::after {
+  clip-path: polygon(47% 100%, 53% 100%, 73% 0%, 27% 0%);
+  background: linear-gradient(to top, var(--beam-core) 2%, color-mix(in srgb, var(--beam-core) 78%, transparent) 41%, transparent 93%);
+}
+
+.key-projection-origin::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 3.6cqw;
+  height: 1.3cqw;
+  border-radius: 50%;
+  background: var(--beam-core);
+  box-shadow: 0 0 5px 2px var(--beam);
+  transform: translate(-50%, -50%);
+  animation: key-projection-flash 530ms ease-out both;
+}
+
+.projected-keycap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  width: var(--keycap-width);
+  height: auto;
+  filter: drop-shadow(0 0 2px var(--beam-shadow));
+  animation: key-projection-cap 890ms cubic-bezier(.23,.66,.24,1) both;
+}
+
+@keyframes key-projection-cap {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(1); }
+  17% { opacity: .87; }
+  54% { opacity: .68; transform: translate(-50%, calc(-50% - var(--key-rise))) scale(var(--keycap-scale)); }
+  73% { opacity: .63; }
+  100% { opacity: 0; transform: translate(-50%, calc(-50% - var(--key-rise) - 6px)) scale(var(--keycap-scale)); }
+}
+
+@keyframes key-projection-beam {
+  0% { opacity: 0; transform: translateX(-50%) scale(.32, .05); }
+  20% { opacity: 1; }
+  54% { opacity: .92; transform: translateX(-50%) scale(1, 1); }
+  72% { opacity: .76; transform: translateX(-50%) scale(1.04, 1.06); }
+  100% { opacity: 0; transform: translateX(-50%) scale(1.08, 1.12); }
+}
+
+@keyframes key-projection-flash {
+  0% { opacity: .95; }
+  45% { opacity: .8; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .key-projection-beam,
+  .key-projection-origin::after {
+    display: none;
+  }
+
+  .projected-keycap {
+    transform: translate(-50%, calc(-50% - var(--key-rise))) scale(var(--keycap-scale));
+    animation: key-projection-still 650ms ease-out both;
+  }
+}
+
+@keyframes key-projection-still {
+  0%, 72% { opacity: .68; }
+  100% { opacity: 0; }
+}

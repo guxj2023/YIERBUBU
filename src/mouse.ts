@@ -8,6 +8,14 @@ export interface MousePosition {
 
 export type MouseButton = 'left' | 'right' | 'middle';
 
+/** 协议里的鼠标点击 op。只有一个写法，不做后缀兼容。 */
+export function mouseButtonFromOp(op: string): MouseButton | undefined {
+  if (op === '左键点击') return 'left';
+  if (op === '右键点击') return 'right';
+  if (op === '中键点击') return 'middle';
+  return undefined;
+}
+
 export type MouseButtonDepths = Readonly<Record<MouseButton, number>>;
 
 export interface MouseClickEffect {

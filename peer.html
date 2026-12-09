@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>对方</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        background: transparent;
+        overflow: hidden;
+        -webkit-user-select: none;
+        user-select: none;
+        cursor: default;
+      }
+      canvas {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+      .scene-stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="scene-stage">
+      <canvas id="peer-scene" width="600" height="500" role="img" aria-label="对方的桌宠"></canvas>
+      <div id="key-projections" aria-hidden="true"></div>
+    </div>
+    <script type="module" src="/src/peer.ts"></script>
+  </body>
+</html>

@@ -24,6 +24,22 @@
       "alwaysOnTop": true,
       "acceptFirstMouse": true
     }, {
+      "label": "peer",
+      "url": "peer.html",
+      "title": "对方",
+      "create": false,
+      "visible": false,
+      "focus": false,
+      "acceptFirstMouse": true,
+      "width": 336,
+      "height": 280,
+      "resizable": false,
+      "transparent": true,
+      "decorations": false,
+      "shadow": false,
+      "alwaysOnTop": true,
+      "skipTaskbar": true
+    }, {
       "label": "pet-menu",
       "url": "pet-menu.html",
       "title": "桌宠快捷菜单",
@@ -69,8 +85,8 @@
     "security": {
       "capabilities": [{
         "identifier": "desktop-pet",
-        "windows": ["main", "pet-menu", "settings", "update"],
-        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
+        "windows": ["main", "pet-menu", "settings", "update", "peer", "peer-*"],
+        "permissions": ["core:window:allow-start-dragging", "core:event:allow-listen", "core:event:allow-unlisten"]
       }]
     }
   },

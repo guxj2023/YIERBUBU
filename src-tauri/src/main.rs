@@ -13,6 +13,10 @@ mod game_mode;
 mod windows_autostart;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+// 陪伴模式的传输层是纯网络逻辑，三个平台都能编译。
+// 以前只在 windows/macos 编，Linux 上 desktop.rs 引用它就直接编不过 ——
+// 这就是 CI 一直挂在 cargo test 的原因。
+mod net;
 mod updater;
 
 fn main() {
@@ -43,6 +47,7 @@ fn main() {
             desktop::set_pet_preference,
             desktop::set_autostart,
             desktop::open_pet_settings,
+            #[cfg(any(windows, target_os = "macos"))]
             desktop::open_pet_menu,
             desktop::start_pet_dragging,
             updater::check_for_updates,
@@ -54,6 +59,14 @@ fn main() {
             linux_presentation::present_pet_frame,
             #[cfg(windows)]
             game_mode::restart_in_game_mode,
+            #[cfg(any(windows, target_os = "macos"))]
+            net::get_companion,
+            #[cfg(any(windows, target_os = "macos"))]
+            net::set_companion,
+            #[cfg(any(windows, target_os = "macos"))]
+            net::send_companion_touch,
+            #[cfg(any(windows, target_os = "macos"))]
+            net::send_companion_anim,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]
@@ -83,6 +96,9 @@ fn main() {
                 match event {
                     tauri::WindowEvent::Moved(position) => {
                         desktop::remember_position(window.app_handle(), *position);
+                        // Moved 在拖动中每像素触发一次，每次都重排对方窗口会卡成幻灯片。
+                        // 记下"要重排"，真正做的事交给一个 16ms 的合并定时器。
+                        desktop::request_peer_relayout(window.app_handle());
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window.app_handle().exit(0),
                     _ => {}

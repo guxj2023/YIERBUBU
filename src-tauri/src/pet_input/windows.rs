@@ -317,6 +317,24 @@ impl InputState {
     fn handle_mouse(&mut self, device: usize, mouse: RAWMOUSE) {
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
         let (dx, dy) = self.mouse_movement(device, &mouse);
+
+        // 精确操作：发给中继，它会同时转给对方桌宠和状态页。
+        if flags & RI_MOUSE_LEFT_BUTTON_DOWN != 0 {
+            super::note_mouse_click(&self.app, "左键");
+        }
+        if flags & RI_MOUSE_RIGHT_BUTTON_DOWN != 0 {
+            super::note_mouse_click(&self.app, "右键");
+        }
+        if flags & RI_MOUSE_MIDDLE_BUTTON_DOWN != 0 {
+            super::note_mouse_click(&self.app, "中键");
+        }
+        if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
+            super::note_mouse_scroll(&self.app);
+        }
+        if dx != 0.0 || dy != 0.0 {
+            super::note_mouse_move(&self.app, dx, dy);
+        }
+
         self.mouse_delta.0 += dx;
         self.mouse_delta.1 += dy;
 
