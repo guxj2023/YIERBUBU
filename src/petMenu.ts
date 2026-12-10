@@ -8,6 +8,8 @@ interface PetMenuState {
   expandLeft?: boolean;
   /** 非空 = 从对方窗口打开的，只显示揉头 / 捏脸。 */
   peerId?: string | null;
+  /** 那个对端的角色。菜单主题跟它走。 */
+  peerCharacter?: string | null;
 }
 
 type MenuActionPayload = string | { interact: string } | { touchPeer: { kind: 'rub' | 'pinch' } };
@@ -153,12 +155,16 @@ if (tauri) stage.style.visibility = 'hidden';
 async function refresh() {
   if (!tauri) return;
   try {
-    const { paused, character, expandLeft: left, peerId } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
+    const { paused, character, expandLeft: left, peerId, peerCharacter } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
     // 对方窗口右键：切到互动面板，主菜单整组藏起来。
     peerMode = Boolean(peerId);
     peerMenu.hidden = !peerMode;
     rootMenu.hidden = peerMode;
-    if (peerMode) return;
+    // 主题跟「右键的是谁」走，不是本机角色。
+    if (peerMode) {
+      applyCharacter(peerCharacter === '布布' ? '布布' : '一二');
+      return;
+    }
     applyCharacter(character);
     if (left !== undefined) applyExpand(left);
     pause.textContent = paused ? '恢复键鼠响应' : '暂停键鼠响应';

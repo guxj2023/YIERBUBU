@@ -176,6 +176,16 @@ impl Hub {
     }
 
     /// 给窗口布局用：当前房间里都有谁。
+    /// 按 id 查对端角色。右键对方窗口时菜单主题要跟那个对端走。
+    pub fn peer_character(&self, id: &str) -> Option<String> {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.character.clone())
+    }
+
     pub fn peers_snapshot(&self) -> Vec<PeerView> {
         self.peers.lock().unwrap().clone()
     }

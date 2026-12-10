@@ -1908,16 +1908,29 @@ pub struct PetMenuState {
     expand_left: bool,
     /// 非空 = 这次是从对方窗口打开的，只显示揉头 / 捏脸。
     peer_id: Option<String>,
+    /// 那个对端的角色。菜单主题跟它走 —— 右键布布看到布布色，右键一二看到一二色。
+    peer_character: Option<String>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
-pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
+pub fn pet_menu_state(app: AppHandle, desktop: State<'_, Desktop>) -> PetMenuState {
+    // 一次拿锁，算完两个字段。同一个 std::sync::Mutex 在一个表达式里 lock 两次会死锁 ——
+    // 第一个临时 guard 活到语句结束，第二次 lock 永远等下去。右键菜单就是这么卡死的。
+    let (peer_id, peer_character) = {
+        let guard = desktop.pet_menu_peer.lock().unwrap();
+        let id = guard.clone();
+        let character = id
+            .as_deref()
+            .and_then(|id| app.try_state::<crate::net::Hub>().and_then(|hub| hub.peer_character(id)));
+        (id, character)
+    };
     PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
         character: desktop.file.lock().unwrap().saved.preferences.character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
-        peer_id: desktop.pet_menu_peer.lock().unwrap().clone(),
+        peer_id,
+        peer_character,
     }
 }
 
