@@ -5,7 +5,7 @@
 import { CHARACTERS, LAYOUTS, LAYOUT_KEYS, escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createMirrorBot } from './mirror.js';
 import { createPeer, testerPanels } from './peerCard.js';
-import { onIdleTextChange, onRoomSelectChange } from './status.js';
+import { onIdleTextChange, onRoomSelectChange, setSelectedRoom } from './status.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「左键点击」，
 // 工作台以前发裸的「左键」，接收端只能两样都认。现在统一成前一种。
@@ -229,6 +229,7 @@ function removeRoom(name) {
   room.el.remove();
   rooms.delete(name);
   humans.delete(name);
+  setSelectedRoom(null);
   saveRoomNames();
   refreshGlobal();
   restoreEmpty();
@@ -309,6 +310,7 @@ function repaintAnimGroups() {
 
 /** 房间已经建过就滚过去闪一下，没建过就建一个。两种都算「选中」。 */
 function focusRoom(name) {
+  setSelectedRoom(name);
   const existing = rooms.get(name);
   if (existing) {
     existing.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -396,7 +398,8 @@ function start() {
   });
 
   // 左侧「房间里的人」点房间名 = 选中该房间，和右上角「＋ 房间」里选一个是一回事。
-  onRoomSelectChange((name) => focusRoom(name));
+  // 再点一次取消选中：只清高亮，右侧区块留着（里面可能还有虚拟用户）。
+  onRoomSelectChange((name, selected) => { if (selected) focusRoom(name); });
 
   onIdleTextChange((idleText) => {
     setAnimsFromIdleText(idleText);

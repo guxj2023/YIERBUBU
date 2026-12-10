@@ -24,13 +24,27 @@ export function onRoomSelectChange(callback) {
   onRoomSelect = callback;
 }
 
+/** 当前选中的房间。再点一次取消。 */
+let selectedRoom = null;
+export function setSelectedRoom(name) {
+  selectedRoom = name ?? null;
+  // 状态推送会整体重建 innerHTML，选中态得跟着走。
+  els.list.querySelectorAll('.room-title').forEach((title) => {
+    title.classList.toggle('selected', title.dataset.room === selectedRoom);
+  });
+}
+
 /** 事件类别在流水里的标签。 */
 const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
 
 els.list.addEventListener('click', (event) => {
   const title = event.target.closest('.room-title');
   const name = title?.dataset.room;
-  if (name) onRoomSelect?.(name);
+  if (!name) return;
+  // 再点同一个房间 = 取消选中；点别的房间 = 切换。
+  const selected = selectedRoom !== name;
+  setSelectedRoom(selected ? name : null);
+  onRoomSelect?.(name, selected);
 });
 
 export function render(data) {
@@ -41,7 +55,7 @@ export function render(data) {
   els.sub.textContent = live ? '实时' : '轮询';
 
   els.list.innerHTML = data.detail.length
-    ? data.detail.map((room) => '<section class="room"><h2 class="room-title" data-room="' + escapeHtml(room.room) + '">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
+    ? data.detail.map((room) => '<section class="room"><h2 class="room-title' + (room.room === selectedRoom ? ' selected' : '') + '" data-room="' + escapeHtml(room.room) + '">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
         ? '<div class="members">' + room.members.map((m) => renderMember(m, data)).join('') + '</div>'
         : '<div class="empty">房间里暂时没有人</div>') + '</section>').join('')
     : '<div class="empty">还没有人连上来</div>';

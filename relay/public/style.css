@@ -751,6 +751,15 @@ button.wide {
 
 .room-title:hover .name { color: var(--text); }
 
+/* 选中态：左边一根竖条 + 底色，静态就能看出「当前是这个房间」 */
+.room-title.selected {
+  color: var(--text);
+  background: var(--raised);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.room-title.selected .name { color: var(--text); }
+
 .room-title .name {
   color: var(--text-2);
   font-family: var(--mono);
