@@ -6,13 +6,17 @@ interface PetMenuState {
   paused: boolean;
   character: Character;
   expandLeft?: boolean;
+  /** 非空 = 从对方窗口打开的，只显示揉头 / 捏脸。 */
+  peerId?: string | null;
 }
 
-type MenuActionPayload = string | { interact: string };
+type MenuActionPayload = string | { interact: string } | { touchPeer: { kind: 'rub' | 'pinch' } };
 type CategoryId = 'eat' | 'drink' | 'do';
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const rootMenu = document.querySelector<HTMLDivElement>('#menu-root')!;
+const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
+let peerMode = false;
 const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-trigger')!;
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
@@ -148,7 +152,12 @@ if (tauri) stage.style.visibility = 'hidden';
 async function refresh() {
   if (!tauri) return;
   try {
-    const { paused, character, expandLeft: left } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
+    const { paused, character, expandLeft: left, peerId } = await tauri.core.invoke<PetMenuState>('pet_menu_state');
+    // 对方窗口右键：切到互动面板，主菜单整组藏起来。
+    peerMode = Boolean(peerId);
+    peerMenu.hidden = !peerMode;
+    rootMenu.hidden = peerMode;
+    if (peerMode) return;
     applyCharacter(character);
     if (left !== undefined) applyExpand(left);
     pause.textContent = paused ? '恢复键鼠响应' : '暂停键鼠响应';
@@ -161,17 +170,30 @@ async function refresh() {
 function opened() {
   closing = false;
   closeSubmenus();
-  menuItems(rootMenu)[0]?.focus({ preventScroll: true });
-  void refresh().catch(console.error);
+  // 窗口是复用的：上次关的时候 peerMenu / rootMenu 的 hidden 留着，
+  // 这次 refresh 跑完前会先闪一帧上次的模式。先藏起来，refresh 完再放。
+  if (tauri) stage.style.visibility = 'hidden';
+  void refresh()
+    .then(() => menuItems(peerMode ? peerMenu : rootMenu)[0]?.focus({ preventScroll: true }))
+    .catch(console.error);
 }
 
 function dismiss(action?: MenuActionPayload) {
   if (closing) return;
   closing = true;
   closeSubmenus();
+  // 关的时候就把内容藏起来。show() 在 set_focus() 之前，下次打开时
+  // focus 事件到之前有一帧是可见的 —— 不藏的话会闪一帧上次的内容。
+  if (tauri) stage.style.visibility = 'hidden';
   void tauri?.core.invoke('close_pet_menu', { action: action ?? null }).catch(console.error);
 }
 
+for (const item of peerMenu.querySelectorAll<HTMLButtonElement>('[data-touch]')) {
+  item.addEventListener('click', () => {
+    const kind = item.dataset.touch;
+    if (kind === 'rub' || kind === 'pinch') dismiss({ touchPeer: { kind } });
+  });
+}
 for (const item of rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
   if (item === interactTrigger) {
     item.addEventListener('pointerenter', () => openInteractMenu());

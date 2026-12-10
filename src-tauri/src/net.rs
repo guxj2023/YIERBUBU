@@ -180,6 +180,8 @@ impl Hub {
         self.peers.lock().unwrap().clone()
     }
 
+    /// 插入或更新一个对端，然后把最新状态推给它的窗口。
+    /// 新来的人先建窗口再推状态：反过来的话这条会发给一个还不存在的窗口，直接丢掉。
     fn set_peer(&self, app: &AppHandle, next: PeerView) {
         let added = {
             let mut peers = self.peers.lock().unwrap();
@@ -194,19 +196,18 @@ impl Hub {
                 }
             }
         };
-        // 新来的人先建窗口再发状态：反过来的话这条 peer-state 会发给
-        // 一个还不存在的窗口，直接丢掉（peer.ts 启动时会再拉一次，但没必要）。
         if added {
             crate::desktop::show_peer_window(app, &self.peers.lock().unwrap().clone());
         }
-        // 和动作帧一样，直接调 JS —— emit_to 到不了运行时创建的 webview。
+        // 直接调 JS —— emit_to 到不了运行时创建的 webview。
         // 这条要是丢了，对方窗口角色永远停在引擎默认值。
         let payload = serde_json::to_value(&next).unwrap_or(serde_json::Value::Null);
         call_peer(app, &next.id, "onState", payload);
     }
 
+    /// 角色或配列变了。只在有人在房间里时才改，改完走 set_peer 推给窗口。
     fn update_peer(&self, app: &AppHandle, id: &str, character: String, keyboard_layout: Option<String>) {
-        let changed = {
+        let next = {
             let mut peers = self.peers.lock().unwrap();
             let Some(current) = peers.iter_mut().find(|p| p.id == id) else {
                 return;
@@ -217,19 +218,16 @@ impl Hub {
             }
             current.clone()
         };
-        // 和 set_peer / 动作帧一样走 eval：emit_to 到不了运行时创建的 webview，
-        // 之前这里用 emit_to，对端换角色对这边完全无效（窗口一直停在旧角色）。
-        let payload = serde_json::to_value(&changed).unwrap_or(serde_json::Value::Null);
-        call_peer(app, &changed.id, "onState", payload);
+        self.set_peer(app, next);
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.peers.lock().unwrap().iter().any(|p| p.id == id)
     }
 
     /// 某个人离开了。删掉了就关窗口并重排。
     /// 判断和删除放在同一次持锁里：分两次加锁的话，中间可能被别的线程插进来改，
     /// 前面算的 removed 就不作数了。
-    fn contains(&self, id: &str) -> bool {
-        self.peers.lock().unwrap().iter().any(|p| p.id == id)
-    }
-
     fn remove_peer(&self, app: &AppHandle, id: &str) {
         let (remaining, exit_elapsed) = {
             let mut peers = self.peers.lock().unwrap();
@@ -287,7 +285,8 @@ impl Hub {
     /// 摸鱼/睡觉/进场/离场这类动画事件。只传「种类 + 起/止」：
     /// 两端用同一份绘制代码，接收端按自己的时钟起算即可，传时间没有意义
     /// （相位差就是网络延迟，传 elapsed 也补不回来）。
-    fn send_anim(&self, kind: &str, on: bool) -> Result<(), String> {
+    /// 往中继发一帧。没连上就报错，调用方自己决定要不要吞。
+    fn send_frame(&self, frame: serde_json::Value) -> Result<(), String> {
         let sender = self
             .outbound
             .lock()
@@ -295,13 +294,17 @@ impl Hub {
             .clone()
             .ok_or("还没连上对方")?;
         sender
-            .send(json!({ "t": "anim", "kind": kind, "on": on }).to_string())
+            .send(frame.to_string())
             .map_err(|_| "连接已断开".to_string())
+    }
+
+    fn send_anim(&self, kind: &str, on: bool) -> Result<(), String> {
+        self.send_frame(json!({ "t": "anim", "kind": kind, "on": on }))
     }
 
     /// 揉头/捏脸。坐标是**相对桌宠的场景坐标**（600×500 那套），
     /// 所以两边窗口大小、缩放、屏幕位置不同也不会错位。
-    fn send_touch(
+    pub(crate) fn send_touch(
         &self,
         target: &str,
         kind: &str,
@@ -310,27 +313,16 @@ impl Hub {
         on: bool,
         to: Option<&str>,
     ) -> Result<(), String> {
-        let sender = self
-            .outbound
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or("还没连上对方")?;
-        sender
-            .send(
-                json!({
-                    "t": "touch",
-                    "target": target,
-                    "kind": kind,
-                    "x": x,
-                    "y": y,
-                    "on": on,
-                    // 多对端下要指明给谁，中继只投递给这一个人；不带就广播。
-                    "to": to,
-                })
-                .to_string(),
-            )
-            .map_err(|_| "连接已断开".to_string())
+        self.send_frame(json!({
+            "t": "touch",
+            "target": target,
+            "kind": kind,
+            "x": x,
+            "y": y,
+            "on": on,
+            // 多对端下要指明给谁，中继只投递给这一个人；不带就广播。
+            "to": to,
+        }))
     }
 }
 
@@ -386,10 +378,7 @@ pub fn note_operation(app: &AppHandle, op: &str) {
     let Some(hub) = app.try_state::<Hub>() else {
         return;
     };
-    let Some(sender) = hub.outbound.lock().unwrap().clone() else {
-        return;
-    };
-    let _ = sender.send(json!({ "t": "op", "op": op }).to_string());
+    let _ = hub.send_frame(json!({ "t": "op", "op": op }));
 }
 
 /// 按键按下 → "按 KeyA"。鼠标移动 400ms 节流在输入层做，这里只管发送。
@@ -437,12 +426,11 @@ pub fn set_companion(app: AppHandle, hub: State<'_, Hub>, companion: Companion) 
 /// 摸鱼、睡觉、进场、离场。只在起止时各发一次。
 #[tauri::command]
 pub fn send_companion_anim(hub: State<'_, Hub>, kind: String, on: bool) -> Result<(), String> {
-    if !matches!(
-        kind.as_str(),
-        "fishing" | "phone" | "tea" | "boba" | "whistle" | "nosePick" | "sleep" | "stretch" | "makeup"
-            | "noodle" | "drumstick" | "entrance" | "exit"
-    ) {
-        return Err("不认识的动画".into());
+    // 不在这里维护白名单：调用方是引擎的 onAnim 回调，kind 已经被 isPlayableKind
+    // 筛过。手写一份枚举的话，上游加动作时这里会漏（cheekRub 就漏过）。
+    // 中继那边对不认识的 kind 会丢帧并落一条「未知动作」，可见。
+    if kind.len() > 16 {
+        return Err("动画名过长".into());
     }
     hub.send_anim(&kind, on)
 }

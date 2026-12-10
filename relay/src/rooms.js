@@ -29,6 +29,15 @@ function join(hello, socket, ip = '', region = '') {
   const connId = nextConnId++;
   if (!rooms.has(hello.room)) rooms.set(hello.room, new Map());
   const members = rooms.get(hello.room);
+  // 同 id 重复加入：踢掉旧的。旧连接多半是僵尸（浏览器关了 socket 没 close、
+  // 或者重建的镜像沿用了同一个 id），不踢的话房间里有两个人，后加入的收到
+  // 两条 peer 帧，后一条覆盖前一条 —— 看到的角色取决于顺序。
+  for (const [otherConnId, other] of members) {
+    if (other.id === hello.id) {
+      members.delete(otherConnId);
+      try { other.socket.close(); } catch { /* 已经断了 */ }
+    }
+  }
   const member = {
     connId,
     room: hello.room,

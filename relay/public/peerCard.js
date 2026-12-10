@@ -1,0 +1,207 @@
+// 虚拟用户的公共骨架：一个身份卡片 + 一条到中继的连接。
+// 普通测试员和镜像用户共用这一套 —— 它们的差别只在「加入之后挂什么」：
+// 测试员挂四组按钮，镜像挂一条转发订阅。身份、连接、退出这些不该写两遍。
+
+import { CHARACTERS, LAYOUTS, socketUrl } from './shared.js';
+
+/**
+ * 建一个虚拟用户。
+ *   id        连接用的身份
+ *   list      卡片挂到哪个容器
+ *   extraHtml 加入后展开的区域（按钮组 / 镜像面板）
+ *   prefix    昵称默认前缀
+ *   seq      编号，用来起默认昵称
+ *   extraClass 卡片附加的 class
+ */
+export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', lockCharacter = false }) {
+  const el = document.createElement('div');
+  el.className = ('bot ' + extraClass).trim();
+  el.innerHTML =
+    '<div class="bot-top">' +
+      '<span class="bot-avatar">一</span>' +
+      '<span class="bot-status">未加入</span>' +
+      '<button class="remove" title="删除这个虚拟用户" aria-label="删除这个虚拟用户">×</button>' +
+    '</div>' +
+    '<div class="bot-fields">' +
+      '<input class="nick" value="' + prefix + seq + '" placeholder="昵称" aria-label="昵称">' +
+      (lockCharacter
+        // 镜像：身份（角色 + 配列）跟转发源走，两个下拉都锁死 → 干脆不渲染，
+        // 换成一行只读的跟随状态。锁死的控件留着既不能改、也看不出「跟谁」。
+        ? '<span class="follow-id" title="角色和键盘配列跟随转发源">跟随 <b class="follow-who">—</b> · <b class="follow-char">—</b> · <b class="follow-layout">—</b></span>'
+        : '<select class="char" aria-label="角色">' + CHARACTERS.map((c) => '<option>' + c + '</option>').join('') + '</select>' +
+      '<select class="layout" aria-label="键盘配列">' + LAYOUTS.map((l) => '<option value="' + l + '">' + l + '键</option>').join('') + '</select>') +
+    '</div>' +
+    '<button class="join primary wide">加入房间</button>' +
+    '<div class="bot-tests" hidden>' + extraHtml + '</div>';
+  list.querySelector('.empty')?.remove();
+  list.appendChild(el);
+
+  const q = (sel) => el.querySelector(sel);
+  // 镜像没有这两个下拉，身份（角色 + 配列 + 是谁）由 mirror.js 通过 setIdentity 维护。
+  const identity = { source: '', character: CHARACTERS[0], keyboardLayout: LAYOUTS[0] };
+  const syncAvatar = () => {
+    if (lockCharacter) {
+      el.querySelector('.bot-avatar').textContent = identity.character.slice(0, 1);
+      const who = el.querySelector('.follow-who');
+      const chr = el.querySelector('.follow-char');
+      const lay = el.querySelector('.follow-layout');
+      if (who) who.textContent = identity.source || '—';
+      if (chr) chr.textContent = identity.character;
+      if (lay) lay.textContent = identity.keyboardLayout + '键';
+      return;
+    }
+    const who = q('.char').value;
+    q('.bot-avatar').textContent = who === '布布' ? '布' : '一';
+    q('.bot-avatar').classList.toggle('bubu', who === '布布');
+  };
+  syncAvatar();
+
+  const peer = { id, el, socket: null, room: '' };
+  const connected = () => peer.socket?.readyState === 1;
+  const send = (frame) => {
+    if (connected()) peer.socket.send(JSON.stringify(frame));
+  };
+  const sendState = () => {
+    if (lockCharacter) return send({ t: 'state', ...identity });
+    send({ t: 'state', character: q('.char').value, keyboardLayout: q('.layout').value });
+  };
+
+  /** 两态：未加入只显示身份字段和「加入房间」；加入后展开 extraHtml。 */
+  const paint = (on) => {
+    el.classList.toggle('live', on);
+    q('.bot-status').textContent = on ? '在线' : '未加入';
+    q('.join').hidden = on;
+    q('.bot-tests').hidden = !on;
+    q('.nick').disabled = on;
+    if (peer.onToggle) peer.onToggle(on);
+  };
+
+  const connect = () => {
+    const socket = new WebSocket(socketUrl());
+    peer.socket = socket;
+    socket.onopen = () => {
+      peer.room = (document.getElementById('t-room').value.trim() || 'yierbubu');
+      send({
+        t: 'hello',
+        room: peer.room,
+        id,
+        nickname: q('.nick').value.trim() || (prefix + seq),
+        character: lockCharacter ? identity.character : q('.char').value,
+        keyboardLayout: lockCharacter ? identity.keyboardLayout : q('.layout').value,
+      });
+      sendState();
+      // 和真实客户端一样：加入时演入场动画。
+      send({ t: 'anim', kind: 'entrance', on: true });
+      paint(true);
+      peer.onConnected?.();
+    };
+    socket.onclose = () => {
+      if (peer.socket !== socket) return;
+      peer.socket = null;
+      paint(false);
+      peer.onDisconnected?.();
+    };
+    socket.onerror = () => socket.close();
+  };
+
+  const disconnect = () => {
+    const socket = peer.socket;
+    peer.socket = null;
+    socket?.close();
+    paint(false);
+  };
+
+  /** 换房间：值没变就不动，否则会把正在发的帧掐掉。 */
+  const reconnect = (room) => {
+    if (room === peer.room) return;
+    peer.onReconnect?.();
+    const previous = peer.socket;
+    peer.socket = null;
+    if (previous) {
+      previous.onclose = null;
+      previous.close();
+    }
+    paint(false);
+    connect();
+  };
+
+  q('.join').addEventListener('click', connect);
+  q('.leave')?.addEventListener('click', () => {
+    // 和真实客户端一样：退出前先演退场，再断开。
+    if (connected()) {
+      send({ t: 'anim', kind: 'exit', on: true });
+      setTimeout(disconnect, EXIT_ANIM_MS);
+      return;
+    }
+    disconnect();
+  });
+  q('.remove').addEventListener('click', () => {
+    peer.onRemove?.();
+    peer.socket?.close();
+    el.remove();
+    if (!list.querySelector('.bot')) {
+      // 空状态模板在 index.html 里（带两个创建入口），不在这里写死文案。
+      list.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
+    }
+  });
+  q('.char')?.addEventListener('change', () => {
+    syncAvatar();
+    if (connected()) sendState();
+  });
+  q('.layout')?.addEventListener('change', () => {
+    if (connected()) sendState();
+  });
+
+  // 回调（onToggle 等）是调用方事后挂上来的，必须和内部看到的是同一个对象 ——
+  // 不能展开成副本，否则内部调 peer.onConnected 时永远是 undefined。
+  /** 镜像用：源的身份变了（角色 / 配列 / 是谁），更新只读条和 hello 要带的值。 */
+  const setIdentity = (next) => {
+    if (next.source) identity.source = next.source;
+    if (next.character) identity.character = next.character;
+    if (next.keyboardLayout) identity.keyboardLayout = next.keyboardLayout;
+    syncAvatar();
+  };
+  Object.assign(peer, { q, connected, send, sendState, paint, connect, disconnect, reconnect, syncAvatar, setIdentity });
+  return peer;
+}
+
+/** 测试员加入后的四组按钮。 */
+export function testerPanels(keyOps, mouseOps, gestures, anims) {
+  const button = (attr, value, label, cls = '') =>
+    '<button ' + (cls ? 'class="' + cls + '" ' : '') + 'data-' + attr + '="' + value + '">' + label + '</button>';
+  return (
+    groupHtml('键盘', keyOps.map(([label, op]) => button('op', op, label, 'key')).join(''), 'keys') +
+    groupHtml('鼠标', mouseOps.map(([label, op]) => button('op', op, label)).join(''), 'mouse') +
+    groupHtml('手势', gestures.map(([label, kind, target]) =>
+      '<button data-gesture="' + kind + '" data-gesture-target="' + target + '">' + label + '</button>').join(''), 'gestures') +
+    groupHtml('动作', anims.map(([label, kind]) => button('anim', kind, label)).join(''), 'anims') +
+    '<button class="leave quiet wide">退出房间</button>'
+  );
+}
+
+/** 镜像用户加入后的面板。 */
+export function mirrorPanel() {
+  return (
+    '<div class="bot-fields">' +
+      '<label class="mirror-source">转发谁的 <select class="source" aria-label="转发谁的消息"><option value="">（加入后选人）</option></select></label>' +
+    '</div>' +
+    '<div class="mirror-stat">已转发 <b class="fwd-count">0</b> 帧</div>' +
+    '<button class="leave quiet wide">退出房间</button>'
+  );
+}
+
+function groupHtml(title, buttons, kind) {
+  return '<section class="bot-group" data-kind="' + kind + '">' +
+    '<div class="bot-group-head"><h3>' + title + '</h3>' +
+      '<button class="run-start quiet">开始</button>' +
+      '<div class="run-controls" hidden>' +
+        '<button class="run-pause quiet">暂停</button>' +
+        '<button class="run-stop quiet">结束</button>' +
+      '</div></div>' +
+    '<div class="bot-pane">' + buttons + '</div>' +
+    '<div class="run-progress" hidden><span class="run-label"></span><span class="run-count"></span></div>' +
+    '</section>';
+}
+
+const EXIT_ANIM_MS = 2700;
+

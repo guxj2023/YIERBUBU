@@ -41,6 +41,8 @@ function ownPeerId(): string | null {
 
 const myId = ownPeerId();
 let scene: PetScene | null = null;
+/** 第一条 state 是认人（建窗时推的，带 anim），之后的只是角色/配列更新。 */
+let peerIdentified = false;
 
 /** 这个窗口只负责 id 匹配的帧。解析不出 id 就一概不画。 */
 function isMine(payload: { id?: string } | null | undefined): boolean {
@@ -120,7 +122,19 @@ async function start(): Promise<void> {
       dispatch('_setCharacter', [payload.character]);
       // 第一条 state 只是"认人"：从下一条起换角色才演交接。
       dispatch('markPeerIdentified', []);
+      peerIdentified = true;
       if (payload.keyboardLayout) dispatch('setPeerLayout', [payload.keyboardLayout]);
+      // Rust 侧记的最近一帧动作，只在建窗那一次推过来（push_peer_state），
+      // 补上窗口加载期间丢的那一帧。之后 update_peer 推的 state 也带 anim，
+      // 但那是旧帧，回放会把正在演的动作打断。
+      if (payload.anim && !peerIdentified) {
+        try {
+          const frame = JSON.parse(payload.anim) as AnimPayload & { id?: string };
+          if (isMine(frame)) dispatch('_anim', [frame]);
+        } catch {
+          // 坏帧当没有
+        }
+      }
     },
     onAnim: (payload: AnimPayload) => {
       if (!isMine(payload)) return;
@@ -159,23 +173,14 @@ async function start(): Promise<void> {
   for (const item of pending) dispatch(item.fn, item.args);
   pending.length = 0;
 
-  // 再补一次 Rust 侧记的最近一帧动作：上面的缓冲只覆盖「__peer 已挂但 scene 未就绪」，
-  // 更早的帧（__peer 还不存在时）只有 Rust 那边记着。
+  // 再补一次 Rust 侧记的状态：建窗时推的那条到的时候 __peer 还没挂上，会丢；
+  // 更早的帧只有 Rust 那边记着。走 onState 而不是直接调 setCharacter，
+  // 这样认人标记的时序和实时帧完全一致。
   if (tauri) {
     try {
       const view = await tauri.core.invoke<{ peers: PeerState[] }>('get_companion');
       const mine = myId ? view.peers.find((p) => p.id === myId) : undefined;
-      if (mine) {
-        scene.setCharacter(visibleCharacter(mine.character));
-        if (mine.anim) {
-          try {
-            const frame = JSON.parse(mine.anim) as AnimPayload & { id?: string };
-            if (isMine(frame)) applyAnim(scene, frame);
-          } catch {
-            // 坏帧当没有
-          }
-        }
-      }
+      if (mine) (window as unknown as { __peer: { onState: (p: PeerState) => void } }).__peer.onState(mine);
     } catch {
       // 还没连上就保持默认画面
     }

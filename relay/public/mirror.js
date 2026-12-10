@@ -1,97 +1,66 @@
 // 镜像型虚拟用户：以另一个身份进房间，把某个人发的帧原样再发一遍。
 // 用来测「真实用户的消息」—— 中继只认帧，不认人，同一个动作从第二个身份
 // 发出来，对方窗口必须照样演，才算传输层没问题。
-import { CHARACTERS, LAYOUTS, escapeHtml, sharecode, socketUrl } from './shared.js';
+//
+// 身份和连接走 peerCard 的公共骨架，这里只加「转发订阅」那一段。
 
-export function createMirrorBot(context) {
-  const { list, roomInput, bots, seq, onEmpty, refreshGlobal } = context;
+import { escapeHtml, sharecode, socketUrl } from './shared.js';
+import { createPeer, mirrorPanel } from './peerCard.js';
+
+export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
   const id = 'mirror-' + seq;
-  const el = document.createElement('div');
-  el.className = 'bot mirror';
-  el.innerHTML =
-    '<div class="bot-top">' +
-      '<span class="bot-avatar">镜</span>' +
-      '<span class="bot-status">未加入</span>' +
-      '<button class="remove" title="删除这个虚拟用户">删除</button>' +
-    '</div>' +
-    '<div class="bot-fields">' +
-      '<input class="nick" value="镜像' + seq + '" placeholder="昵称" aria-label="昵称">' +
-      '<select class="char" aria-label="角色">' + CHARACTERS.map((c) => '<option>' + c + '</option>').join('') + '</select>' +
-      '<select class="layout" aria-label="键盘配列">' + LAYOUTS.map((l) => '<option value="' + l + '">' + l + '键</option>').join('') + '</select>' +
-    '</div>' +
-    '<div class="bot-fields">' +
-      '<label class="mirror-source">转发谁的 <select class="source" aria-label="转发谁的消息"><option value="">（加入后选人）</option></select></label>' +
-    '</div>' +
-    '<button class="join primary wide">加入房间</button>' +
-    '<div class="bot-tests" hidden>' +
-      '<div class="mirror-stat">已转发 <b class="fwd-count">0</b> 帧</div>' +
-      '<button class="leave quiet wide">退出房间</button>' +
-    '</div>';
-  list.querySelector('.empty')?.remove();
-  list.appendChild(el);
+  const peer = createPeer({
+    id,
+    list,
+    extraHtml: mirrorPanel(),
+    prefix: '镜像',
+    seq,
+    extraClass: 'mirror',
+    // 角色锁死：镜像要完整跟随转发源，包括换角色的交接动画。
+    // 自己能选的话，源切角色时镜像不会跟着切。
+    lockCharacter: true,
+  });
+  peer.q('.bot-avatar').textContent = '镜';
+  bots.set(id, peer);
 
-  const bot = { socket: null, el, mirror: true, source: '' };
-  bots.set(id, bot);
-  const q = (sel) => el.querySelector(sel);
-  const send = (frame) => {
-    if (bot.socket?.readyState === 1) bot.socket.send(JSON.stringify(frame));
-  };
-  const sendState = () => send({ t: 'state', character: q('.char').value, keyboardLayout: q('.layout').value });
+  const q = peer.q;
+  const bot = { source: '', room: '' };
+  /** 源 id → 角色，从 /status 的成员表拿，选源时对齐用。 */
+  const characters = new Map();
+  let watch = null;
+  let forwarded = 0;
 
-  const setEnabled = (on) => {
-    q('.join').disabled = on;
-    q('.leave').disabled = !on;
-    q('.bot-tests').hidden = !on;
-    q('.nick').disabled = on;
-    q('.char').disabled = on;
-    q('.layout').disabled = on;
-  };
-  setEnabled(false);
-
-  q('.remove').addEventListener('click', () => {
-    bot.socket?.close();
-    bots.delete(id);
-    el.remove();
-    if (!bots.size) onEmpty();
+  peer.onToggle = (on) => {
     refreshGlobal();
-  });
-  q('.leave').addEventListener('click', () => {
-    bot.socket?.close();
-    bot.socket = null;
-    setEnabled(false);
-    q('.bot-status').textContent = '已退出';
-  });
-
-  q('.join').addEventListener('click', () => {
-    const socket = new WebSocket(socketUrl());
-    bot.socket = socket;
-    socket.onopen = () => {
-      bot.room = roomInput.value.trim() || 'yierbubu';
-      send({
-        t: 'hello',
-        room: bot.room,
-        id,
-        nickname: q('.nick').value.trim() || ('镜像' + seq),
-        character: q('.char').value,
-        keyboardLayout: q('.layout').value,
-      });
-      sendState();
-      setEnabled(true);
-      q('.bot-status').textContent = '已加入';
-      void refreshSources();
-    };
-    socket.onclose = () => {
-      setEnabled(false);
-      q('.bot-status').textContent = '已断开';
-    };
-    socket.onerror = () => socket.close();
-  });
+    if (!on) {
+      watch?.close();
+      watch = null;
+    }
+  };
+  peer.onConnected = () => {
+    bot.room = peer.room;
+    void refreshSources();
+  };
+  peer.onReconnect = () => {
+    watch?.close();
+    watch = null;
+  };
+  peer.onRemove = () => {
+    watch?.close();
+    bots.delete(id);
+    onEmpty?.();
+    refreshGlobal();
+  };
 
   async function refreshSources() {
     try {
       const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
       const data = await res.json();
       const room = (data.detail || []).find((item) => item.room === bot.room);
+      if (!room) { setTimeout(refreshSources, 500); return; }
+      for (const m of room?.members || []) {
+        characters.set(m.id, { character: m.character, keyboardLayout: m.keyboardLayout, nickname: m.nickname });
+      }
       const options = ['<option value="">（选一个人）</option>']
         .concat((room?.members || [])
           .filter((m) => m.id && m.id !== id)
@@ -101,13 +70,17 @@ export function createMirrorBot(context) {
     } catch { /* 拉不到人就先空着 */ }
   }
 
-  let watch = null;
-  let forwarded = 0;
   q('.source').addEventListener('change', () => {
     bot.source = q('.source').value;
     watch?.close();
     watch = null;
     if (!bot.source) return;
+    // 选源后立刻把身份对齐一次，别等源下一次发 state。
+    const who = characters.get(bot.source);
+    if (who) {
+      peer.setIdentity({ source: who.nickname || bot.source, character: who.character, keyboardLayout: who.keyboardLayout });
+      if (peer.connected()) peer.sendState();
+    }
     // 单开一条镜像订阅：只收原始帧，不进房间、不算在线成员。
     watch = new WebSocket(socketUrl());
     watch.onopen = () => watch.send(JSON.stringify({ t: 'watch', frames: true }));
@@ -117,16 +90,13 @@ export function createMirrorBot(context) {
       if (frame.id !== bot.source) return;
       const { id: _ignored, t, ...rest } = frame;
       if (t === 'hello' || t === 'watch') return;
-      send({ t, ...rest });
+      // state 帧顺手把身份对齐：角色和配列都跟源走，对方窗口按源的配列画键盘。
+      if (t === 'state') {
+        peer.setIdentity({ character: rest.character, keyboardLayout: rest.keyboardLayout });
+      }
+      peer.send({ t, ...rest });
       forwarded += 1;
       q('.fwd-count').textContent = forwarded;
     };
-  });
-
-  q('.char').addEventListener('change', () => {
-    if (bot.socket?.readyState === 1) sendState();
-  });
-  q('.layout').addEventListener('change', () => {
-    if (bot.socket?.readyState === 1) sendState();
   });
 }

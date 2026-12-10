@@ -236,6 +236,8 @@ pub struct Desktop {
     pet_menu_expand_left: AtomicBool,
     #[cfg(any(windows, target_os = "macos"))]
     pet_menu_focused: AtomicBool,
+    /// 对方窗口右键时记下「给谁的」，菜单据此只显示互动项。
+    pet_menu_peer: Mutex<Option<String>>,
     #[cfg(target_os = "linux")]
     context_menu: OnceLock<ContextMenu>,
     #[cfg(windows)]
@@ -965,6 +967,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pet_menu_expand_left: AtomicBool::new(false),
         #[cfg(any(windows, target_os = "macos"))]
         pet_menu_focused: AtomicBool::new(false),
+        pet_menu_peer: Mutex::new(None),
         #[cfg(target_os = "linux")]
         context_menu: OnceLock::new(),
         #[cfg(windows)]
@@ -1557,7 +1560,7 @@ pub enum PetInteraction {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum MenuAction {
     Settings,
@@ -1571,6 +1574,20 @@ pub enum MenuAction {
     DisablePassThrough,
     Reset,
     Quit,
+    /// 对方窗口右键：揉他的头 / 捏他的脸。发给对方，让他在主窗感觉到。
+    /// peer_id 前端不知道，close_pet_menu 从打开时记的那份补；default 让它不传也能过。
+    TouchPeer {
+        kind: TouchKind,
+        #[serde(default)]
+        peer_id: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TouchKind {
+    Rub,
+    Pinch,
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -1600,6 +1617,25 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
         }
         return Ok(());
     }
+    // 对方窗口右键：不需要主窗，提前处理。
+    if let MenuAction::TouchPeer { kind, peer_id } = action {
+        let hub = app.state::<crate::net::Hub>();
+        let kind = match kind {
+            TouchKind::Rub => "rub",
+            TouchKind::Pinch => "pinch",
+        };
+        hub.send_touch("peer", kind, 0.0, 0.0, true, Some(&peer_id))?;
+        // 按下 → 400ms 后松开。对方主窗的 remoteRub / remotePinch 靠 TTL，
+        // 不发 off 的话他的手会一直举着。
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            if let Some(hub) = app.try_state::<crate::net::Hub>() {
+                let _ = hub.send_touch("peer", kind, 0.0, 0.0, false, Some(&peer_id));
+            }
+        });
+        return Ok(());
+    }
     if matches!(action, MenuAction::SwitchCharacter) {
         let next = desktop
             .file
@@ -1626,6 +1662,9 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::Interact(interaction) => {
                 window.emit("pet-interact", interaction)?;
             }
+            // 上面提前 return 了，到不了这里。
+            MenuAction::TouchPeer { .. } => {}
+
             MenuAction::Hide | MenuAction::Show => {
                 set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
             }
@@ -1691,9 +1730,13 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub async fn open_pet_menu(window: WebviewWindow, x: f64, y: f64) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口右键：记下「给谁的」，菜单只显示互动项。主窗照旧。
+    let label = window.label().to_owned();
+    let peer_id = label.strip_prefix("peer-").map(str::to_owned);
+    if label != "main" && peer_id.is_none() {
         return Err("请从桌宠打开菜单".into());
     }
+    *window.app_handle().state::<Desktop>().pet_menu_peer.lock().unwrap() = peer_id;
     async_runtime::spawn_blocking(move || show_pet_menu(&window, x, y))
         .await
         .map_err(|error| error.to_string())?
@@ -1718,13 +1761,19 @@ fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     let point = anchor;
 
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == "pet-menu")
-        .expect("pet menu config");
+        .expect("pet menu config")
+        .clone();
+    // 对方窗口的菜单只有两项，窗口按内容缩小，否则下面一大块空白。
+    if desktop.pet_menu_peer.lock().unwrap().is_some() {
+        config.width = 180.0;
+        config.height = 76.0;
+    }
 
     let mut left = point.x;
     let mut top = point.y;
@@ -1763,7 +1812,7 @@ fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
         let _ = existing.emit("pet-menu-layout", expand_left);
         existing
     } else {
-        let builder = WebviewWindowBuilder::from_config(app, config)?;
+        let builder = WebviewWindowBuilder::from_config(app, &config)?;
         #[cfg(windows)]
         let builder = builder.owner(window)?;
         #[cfg(target_os = "macos")]
@@ -1857,6 +1906,8 @@ pub struct PetMenuState {
     paused: bool,
     character: Character,
     expand_left: bool,
+    /// 非空 = 这次是从对方窗口打开的，只显示揉头 / 捏脸。
+    peer_id: Option<String>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -1866,6 +1917,7 @@ pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
         character: desktop.file.lock().unwrap().saved.preferences.character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
+        peer_id: desktop.pet_menu_peer.lock().unwrap().clone(),
     }
 }
 
@@ -1880,7 +1932,17 @@ pub fn close_pet_menu(window: WebviewWindow, action: Option<MenuAction>) -> Resu
         desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     }
     let _ = window.hide();
-    let result = if let Some(action) = action {
+    let result = if let Some(mut action) = action {
+        // 对方窗口菜单的点击不带 peer_id（前端不知道），从打开时记的那份补上。
+        if let MenuAction::TouchPeer { peer_id, .. } = &mut action {
+            *peer_id = app
+                .state::<Desktop>()
+                .pet_menu_peer
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_default();
+        }
         run_menu_action(&app, action)
     } else {
         Ok(())

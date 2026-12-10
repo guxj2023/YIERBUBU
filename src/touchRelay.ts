@@ -1,4 +1,5 @@
 import { tauri } from './desktopApi';
+import type { IdleKind } from './idleActions';
 
 /**
  * 揉头 / 捏脸的同步。
@@ -50,11 +51,11 @@ export function sendTouch(target: TouchTarget, kind: TouchKind, x: number, y: nu
   }
   lastSent.set(key, { x, y, on, at: now });
   void tauri?.core.invoke('send_companion_touch', { target, kind, x, y, on, to: to ?? null }).catch(() => {});
-  armHeartbeat(target, kind, x, y, on, to);
+  armHeartbeat(target, kind, on, to);
 }
 
 /** 按住期间每 holdHeartbeatMs 重发一次同样的帧，给对端的 TTL 续期。 */
-function armHeartbeat(target: TouchTarget, kind: TouchKind, x: number, y: number, on: boolean, to?: string): void {
+function armHeartbeat(target: TouchTarget, kind: TouchKind, on: boolean, to?: string): void {
   const key = `${target}:${kind}:${to ?? ''}`;
   const existing = heartbeats.get(key);
   if (!on) {
@@ -76,7 +77,7 @@ function armHeartbeat(target: TouchTarget, kind: TouchKind, x: number, y: number
       void tauri?.core.invoke('send_companion_touch',
         { target, kind, x: current.x, y: current.y, on: true, to: to ?? null }).catch(() => {});
     }
-    armHeartbeat(target, kind, current.x, current.y, true, to);
+    armHeartbeat(target, kind, true, to);
   };
   const timer = window.setTimeout(beat, holdHeartbeatMs);
   heartbeats.set(key, timer);
@@ -96,10 +97,9 @@ export async function onPeerTouch(callback: (payload: TouchPayload) => void): Pr
  * 只发「种类 + 起/止」。两端用同一份绘制代码，接收端按自己的时钟起算——
  * 相位差就是单向网络延迟，传"已播多久"补不回来，所以不传。
  */
-export type AnimKind =
-  | 'fishing' | 'phone' | 'tea' | 'boba' | 'whistle' | 'nosePick' | 'sleep' | 'stretch' | 'makeup'
-  | 'noodle' | 'drumstick'
-  | 'entrance' | 'exit';
+// 从引擎的类型派生，不手写枚举 —— 上游加待机动作时这里自动跟上，
+// 之前手写的时候漏过 cheekRub，对端收到帧演不了。
+export type AnimKind = IdleKind | 'entrance' | 'exit';
 
 export interface AnimPayload {
   id: string;

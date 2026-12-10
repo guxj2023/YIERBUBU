@@ -8,7 +8,12 @@
 </head>
 <body>
   <div class="menu-stage" id="menu-stage">
-    <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root">
+    <!-- 对方窗口右键：只给互动，不给设置/退出。peer_id 非空时 petMenu.ts 切到这个面板。 -->
+    <div role="menu" aria-label="和对方互动" class="menu-panel menu-root" id="menu-peer" hidden>
+      <button role="menuitem" type="button" data-touch="rub">揉揉头</button>
+      <button role="menuitem" type="button" data-touch="pinch">捏捏脸</button>
+    </div>
+    <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root" hidden>
       <button role="menuitem" type="button" data-action="settings">设置…</button>
       <hr>
       <button role="menuitem" type="button" data-action="switchCharacter" id="switch-character">让布布交班</button>

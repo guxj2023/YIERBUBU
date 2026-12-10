@@ -49,8 +49,15 @@ const HANDLERS = {
   anim(member, frame) {
     const kind = clip(frame.kind, '', 16);
     const on = Boolean(frame.on);
+    const special = kind === 'entrance' || kind === 'exit';
+    // 不认识的 kind 丢帧并落一条可见的事件 —— 上游加了动作、中继没跟上时，
+    // 状态页会直接显示「未知动作 xxx」，而不是静默吞掉。
+    if (!special && !IDLE_TEXT[kind]) {
+      noteEvent(member, 'anim', `未知动作 ${kind}`);
+      return;
+    }
     broadcast(member.room, member.connId, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on }));
-    member.idle = on ? { kind, at: Date.now() } : null;
+    member.idle = on && !special ? { kind, at: Date.now() } : null;
     // 动作只持续几秒，光靠 idle 一闪就没了。开始时往流水里落一条。
     if (on && IDLE_TEXT[kind]) noteEvent(member, 'anim', IDLE_TEXT[kind]);
   },
@@ -64,35 +71,33 @@ const HANDLERS = {
   },
 
   touch(member, frame) {
+    const target = frame.target === 'peer' ? 'peer' : 'self';
+    const kind = frame.kind === 'pinch' ? 'pinch' : 'rub';
+    const to = typeof frame.to === 'string' ? frame.to.slice(0, 40) : null;
     const out = JSON.stringify({
       t: 'peerTouch',
       id: member.id,
-      target: frame.target === 'peer' ? 'peer' : 'self',
-      kind: frame.kind === 'pinch' ? 'pinch' : 'rub',
+      target,
+      kind,
       x: clampCoordinate(Number(frame.x)),
       y: clampCoordinate(Number(frame.y)),
       on: Boolean(frame.on),
-      to: typeof frame.to === 'string' ? frame.to.slice(0, 40) : null,
+      to,
     });
     // 一次手势会连着发好几帧（按下 + 移动），只在这一下刚开始时落一条。
-    const target = frame.target === 'peer' ? 'peer' : 'self';
-    const touchKey = `${frame.kind}:${target}`;
     member.touching ||= {};
+    const touchKey = `${kind}:${target}`;
     if (frame.on) {
       if (!member.touching[touchKey]) {
-        const what = frame.kind === 'pinch' ? '捏脸' : '揉头';
-        noteEvent(member, 'touch', `${what}（${target === 'peer' ? '对方' : '自己'}）`);
+        noteEvent(member, 'touch', `${kind === 'pinch' ? '捏脸' : '揉头'}（${target === 'peer' ? '对方' : '自己'}）`);
         member.touching[touchKey] = true;
       }
     } else {
       delete member.touching[touchKey];
     }
     // 带 to 就只投给这一个人（多对端下摸谁是谁），不带才广播。
-    if (typeof frame.to === 'string' && frame.to) {
-      sendTo(member.room, frame.to.slice(0, 40), out);
-    } else {
-      broadcast(member.room, member.connId, out);
-    }
+    if (to) sendTo(member.room, to, out);
+    else broadcast(member.room, member.connId, out);
   },
 };
 

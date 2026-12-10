@@ -270,6 +270,7 @@ impl CallbackState {
             }
             CGEventType::ScrollWheel => {
                 self.flush_mouse(Instant::now());
+                PetAction::Scroll.emit(&self.app);
             }
             CGEventType::LeftMouseDown
             | CGEventType::RightMouseDown

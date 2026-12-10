@@ -27,15 +27,31 @@
       <div class="panel-head">
         <h2>虚拟用户</h2>
         <div class="tools tester-head">
-          <input id="t-room" placeholder="房间码" value="" aria-label="房间码">
-          <button id="t-add" class="primary">新建</button>
-          <button id="t-mirror" title="以另一个身份原样转发某人的消息">镜像</button>
+          <label class="room-field">房间码 <input id="t-room" placeholder="yierbubu" value="" aria-label="房间码"></label>
+          <div class="add-menu">
+            <button id="t-add" class="primary" title="新建虚拟用户">＋ 新建</button>
+            <div class="add-menu-pop" id="add-pop" hidden>
+              <button data-add="bot"><b>测试员</b><span>自己按键的虚拟用户，四组测试按钮</span></button>
+              <button data-add="mirror"><b>镜像</b><span>以另一个身份原样转发某人的帧</span></button>
+            </div>
+          </div>
         </div>
       </div>
-      <div class="panel-body" id="t-bots"><div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div></div>
+      <div class="panel-body" id="t-bots"></div>
     </main>
   </div>
 </div>
+<template id="tpl-empty">
+  <div class="empty">
+    <div class="empty-mark">＋</div>
+    <p>还没有虚拟用户</p>
+    <p class="empty-sub">以真实客户端的方式连进房间，用来测传输层。选一种：</p>
+    <div class="empty-actions">
+      <button class="primary" data-add="bot">新建测试员</button>
+      <button data-add="mirror">新建镜像</button>
+    </div>
+  </div>
+</template>
 <script type="module" src="/status.js"></script>
 <script type="module" src="/tester.js"></script>
 </body>

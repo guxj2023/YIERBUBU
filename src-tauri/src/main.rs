@@ -61,6 +61,7 @@ fn main() {
             game_mode::restart_in_game_mode,
             #[cfg(any(windows, target_os = "macos"))]
             net::get_companion,
+            pet_input::set_gesture_active,
             #[cfg(any(windows, target_os = "macos"))]
             net::set_companion,
             #[cfg(any(windows, target_os = "macos"))]

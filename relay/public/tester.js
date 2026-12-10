@@ -4,6 +4,8 @@
 
 import { CHARACTERS, LAYOUTS, LAYOUT_KEYS, escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createMirrorBot } from './mirror.js';
+import { createPeer, testerPanels } from './peerCard.js';
+import { onIdleTextChange } from './status.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「左键点击」，
 // 工作台以前发裸的「左键」，接收端只能两样都认。现在统一成前一种。
@@ -50,13 +52,31 @@ const KEY_OPS = [
   ['回车', '按 Enter'], ['F', '按 KeyF'], ['J', '按 KeyJ'],
 ];
 // 分组只是为了让面板好读；两行分开是因为角色专属动作要标出来是谁的。
-const ANIMS = [
-  ['吃泡面', 'noodle'], ['吃鸡腿', 'drumstick'], ['喝茶', 'tea'], ['奶茶', 'boba'], ['摸鱼', 'fishing'],
-  ['伸懒腰', 'stretch'], ['睡觉', 'sleep'], ['玩手机', 'phone'],
-  ['吹口哨', 'whistle'],
-  // 角色专属：补妆只有一二，抠鼻子只有布布。客户端会按对端角色再筛一次。
-  ['补妆(一二)', 'makeup'], ['抠鼻子(布布)', 'nosePick'],
-];
+// 角色专属的动作。客户端按对端角色再筛一次，这里只是给按钮加个标注。
+const CHARACTER_ONLY = { makeup: '一二', nosePick: '布布' };
+const BUTTON_LABEL = {
+  noodle: '吃泡面', drumstick: '吃鸡腿', tea: '喝茶', boba: '奶茶', fishing: '摸鱼',
+  stretch: '伸懒腰', sleep: '睡觉', phone: '玩手机', whistle: '吹口哨',
+};
+// 中继认识的动作 = 状态页快照里的 idleText。不手写列表 —— 上游加动作时
+// 这里会漏（cheekRub 漏过一次）。第一次拿到快照前先空着。
+let ANIMS = [];
+const ANIM_ORDER = ['noodle', 'drumstick', 'cheekRub', 'tea', 'boba', 'fishing', 'stretch', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
+
+function setAnimsFromIdleText(idleText) {
+  const entries = Object.keys(idleText).filter((k) => k !== 'entrance' && k !== 'exit');
+  // 已知的按固定顺序排，新加的排在后面
+  entries.sort((a, b) => {
+    const ia = ANIM_ORDER.indexOf(a), ib = ANIM_ORDER.indexOf(b);
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+  });
+  // 按钮上的短文案。没列的从中继文案去「在」——新动作至少有个能点的名字。
+  ANIMS = entries.map((kind) => {
+    const label = BUTTON_LABEL[kind] ?? idleText[kind].replace(/^在/, '');
+    const only = CHARACTER_ONLY[kind];
+    return [only ? `${label}(${only})` : label, kind];
+  });
+}
 
 const EXIT_ANIM_MS = 2700; // 客户端 exitMs。断得太快动画演到一半就没了。
 const WALK_INTERVAL_MS = 260;
@@ -80,8 +100,9 @@ const WALKS = {
   anims: () => ANIMS.map(([, kind]) => ({ t: 'anim', kind, on: true, holdMs: ANIM_DURATIONS[kind] })),
 };
 
-const bots = new Map(); // botId -> { socket, el }
+const bots = new Map(); // botId -> peer
 let botSeq = 0;
+const runners = new Map(); // botId -> runner
 
 const T = {
   room: document.getElementById('t-room'),
@@ -91,213 +112,128 @@ const T = {
   list: document.getElementById('t-bots'),
 };
 
-function botSend(id, frame) {
-  const bot = bots.get(id);
-  if (bot?.socket?.readyState === 1) bot.socket.send(JSON.stringify(frame));
-}
-
 function refreshGlobal() {
   T.bots.textContent = bots.size;
 }
 
-/** 一组测试：标题 + 按钮 + 这一组自己的遍历。 */
-function group(title, buttons, kind) {
-  return '<section class="bot-group" data-kind="' + kind + '">' +
-    '<div class="bot-group-head"><h3>' + title + '</h3>' +
-      '<button class="run-start quiet">开始</button>' +
-      '<div class="run-controls" hidden>' +
-        '<button class="run-pause quiet">暂停</button>' +
-        '<button class="run-stop quiet">结束</button>' +
-      '</div></div>' +
-    '<div class="bot-pane">' + buttons + '</div>' +
-    '<div class="run-progress" hidden><span class="run-label"></span><span class="run-count"></span></div>' +
-    '</section>';
+/** 最后一个虚拟用户退出后，把空状态引导放回来。 */
+function restoreEmpty() {
+  if (bots.size === 0) {
+    T.list.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
+  }
 }
 
-/** 一个虚拟用户：建卡片、连中继、挂所有按钮。 */
+
+/** 一个测试员：公共骨架 + 四组测试按钮。 */
 function createBot() {
   const seq = ++botSeq;
   const id = 'bot-' + seq;
-  const el = document.createElement('div');
-  el.className = 'bot';
-  const avatarOf = (who) => who === '布布' ? 'bubu' : 'yier';
-  const avatarChar = (who) => (who === '布布' ? '布' : '一');
-  el.innerHTML =
-    '<div class="bot-top">' +
-      '<span class="bot-avatar">' + avatarChar(CHARACTERS[0]) + '</span>' +
-      '<span class="bot-status">未加入</span>' +
-      '<button class="remove" title="删除这个虚拟用户">删除</button>' +
-    '</div>' +
-    '<div class="bot-fields">' +
-      '<input class="nick" value="测试员' + seq + '" placeholder="昵称" aria-label="昵称">' +
-      '<select class="char" aria-label="角色">' + CHARACTERS.map((c) => '<option>' + c + '</option>').join('') + '</select>' +
-      '<select class="layout" aria-label="键盘配列">' + LAYOUTS.map((l) => '<option value="' + l + '">' + l + '键</option>').join('') + '</select>' +
-    '</div>' +
-    '<button class="join primary wide">加入房间</button>' +
-    '<div class="bot-tests" hidden>' +
-      group('键盘', KEY_OPS.map(([label, op]) =>
-        '<button class="key" data-op="' + escapeHtml(op) + '">' + label + '</button>').join(''),
-        'keys') +
-      group('鼠标', MOUSE_OPS.map(([label, op]) =>
-        '<button data-op="' + escapeHtml(op) + '">' + label + '</button>').join(''),
-        'mouse') +
-      group('手势', GESTURES.map(([label, kind, target]) =>
-        '<button data-gesture="' + kind + '" data-gesture-target="' + target + '">' + label + '</button>').join(''),
-        'gestures') +
-      group('动作', ANIMS.map(([label, kind]) =>
-        '<button data-anim="' + kind + '">' + label + '</button>').join(''),
-        'anims') +
-      '<button class="leave quiet wide">退出房间</button>' +
-    '</div>';
-  T.list.querySelector('.empty')?.remove();
-  T.list.appendChild(el);
+  const peer = createPeer({
+    id,
+    list: T.list,
+    extraHtml: testerPanels(KEY_OPS, MOUSE_OPS, GESTURES, ANIMS),
+    prefix: '测试员',
+    seq,
+  });
+  bots.set(id, peer);
 
-  const bot = { socket: null, el };
-  bots.set(id, bot);
-
-  const q = (sel) => el.querySelector(sel);
-  const syncAvatar = () => {
-    const who = q('.char').value;
-    q('.bot-avatar').textContent = avatarChar(who);
-    q('.bot-avatar').classList.toggle('bubu', avatarOf(who) === 'bubu');
-  };
-  syncAvatar();
-
-  const connected = () => bot.socket?.readyState === 1;
-  // 三组共用一个跑步器：开始 / 暂停 / 结束，进度实时显示当前动作。
-  const runner = createRunner(el, {
-    send: (frame) => botSend(id, frame),
-    connected,
+  const q = peer.q;
+  const botSend = (frame) => peer.send(frame);
+  // 四组共用一个跑步器：开始 / 暂停 / 结束，进度实时显示当前动作。
+  const runner = createRunner(peer.el, {
+    send: botSend,
+    connected: peer.connected,
     layout: () => q('.layout').value,
   });
-
-  // 两态：未加入只显示身份字段和「加入房间」；加入后字段锁定、展开三组测试。
-  const setEnabled = (on) => {
-    el.classList.toggle('live', on);
-    q('.bot-status').textContent = on ? '在线' : '未加入';
-    q('.join').hidden = on;
-    q('.bot-tests').hidden = !on;
+  runners.set(id, runner);
+  peer.onToggle = (on) => {
     if (!on) runner.stopAll();
     runner.paint();
     refreshGlobal();
   };
-
-  const sendState = () => botSend(id, { t: 'state', character: q('.char').value, keyboardLayout: q('.layout').value });
-
-  const connect = () => {
-    const socket = new WebSocket(socketUrl());
-    bot.socket = socket;
-    socket.onopen = () => {
-      const room = T.room.value.trim() || 'yierbubu';
-      bot.room = room;
-      botSend(id, {
-        t: 'hello',
-        room,
-        id,
-        nickname: q('.nick').value.trim() || ('测试员' + seq),
-        character: q('.char').value,
-        keyboardLayout: q('.layout').value,
-      });
-      // 角色和键盘配列。桌宠敲键由 op 帧驱动，摸鱼/睡觉由 anim 帧驱动。
-      sendState();
-      // 和真实客户端一样：加入时演入场动画。
-      botSend(id, { t: 'anim', kind: 'entrance', on: true });
-      setEnabled(true);
-      void refreshPeerTarget();
-    };
-    socket.onclose = () => {
-      // 主动换房间时旧连接的回调已经摘掉了，能走到这里就是真断了。
-      setEnabled(false);
-    };
-    socket.onerror = () => socket.close();
-  };
-
-  q('.join').addEventListener('click', connect);
-
-  // 换房间：把仍在线的虚拟用户整体搬过去，测试先停。
-  bot.reconnect = () => {
-    // change 事件会在「填过房间码 → 点别处失焦」时再触发一次，
-    // 值没变就别重连，否则会把正在发的帧掐掉。
-    const next = T.room.value.trim() || 'yierbubu';
-    if (next === bot.room) return;
+  peer.onConnected = () => void refreshPeerTarget();
+  peer.onRemove = () => {
     runner.stopAll();
-    const previous = bot.socket;
-    bot.socket = null;
-    if (previous) {
-      previous.onclose = null;
-      previous.close();
-    }
-    connect();
-  };
-
-  q('.layout').addEventListener('change', () => {
-    if (connected()) sendState();
-  });
-  q('.char').addEventListener('change', () => {
-    syncAvatar();
-    if (connected()) sendState();
-  });
-
-  q('.leave').addEventListener('click', () => {
-    // 和真实客户端一样：退出前先演退场，再断开。
-    if (connected()) {
-      botSend(id, { t: 'anim', kind: 'exit', on: true });
-      setTimeout(() => {
-        bot.socket?.close();
-        bot.socket = null;
-        setEnabled(false);
-      }, EXIT_ANIM_MS);
-      return;
-    }
-    bot.socket = null;
-    setEnabled(false);
-  });
-
-  q('.remove').addEventListener('click', () => {
-    runner.stopAll();
-    bot.socket?.close();
     bots.delete(id);
-    el.remove();
-    if (!bots.size) {
-      T.list.innerHTML = '<div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div>';
-    }
+    runners.delete(id);
     refreshGlobal();
-  });
+    restoreEmpty();
+  };
+  peer.onReconnect = () => runner.stopAll();
 
-  el.querySelectorAll('[data-op]').forEach((b) => {
-    b.addEventListener('click', () => { runner.interrupt(); botSend(id, { t: 'op', op: b.dataset.op }); });
+  peer.el.querySelectorAll('[data-op]').forEach((b) => {
+    b.addEventListener('click', () => { runner.interrupt(); botSend({ t: 'op', op: b.dataset.op }); });
   });
-  el.querySelectorAll('[data-anim]').forEach((b) => {
-    b.addEventListener('click', () => { runner.interrupt(); botSend(id, { t: 'anim', kind: b.dataset.anim, on: true }); });
-  });
-  el.querySelectorAll('[data-gesture]').forEach((b) => {
+  bindAnimButtons(peer, runner);
+  peer.el.querySelectorAll('[data-gesture]').forEach((b) => {
     b.addEventListener('click', () => {
       runner.interrupt();
       void refreshPeerTarget().then(() => {
         const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget);
-        frames.forEach((frame, index) => setTimeout(() => botSend(id, frame), index * GESTURE_INTERVAL_MS));
+        frames.forEach((frame, index) => setTimeout(() => botSend(frame), index * GESTURE_INTERVAL_MS));
       });
     });
   });
+}
+
+function bindAnimButtons(peer, runner) {
+  peer.el.querySelectorAll('[data-anim]').forEach((b) => {
+    b.addEventListener('click', () => { runner?.interrupt(); peer.send({ t: 'anim', kind: b.dataset.anim, on: true }); });
+  });
+}
+
+function repaintAnimGroups() {
+  for (const peer of bots.values()) {
+    const pane = peer.el.querySelector('.bot-group[data-kind="anims"] .bot-pane');
+    if (!pane) continue;
+    pane.innerHTML = ANIMS.map(([label, kind]) =>
+      '<button data-anim="' + kind + '">' + label + '</button>').join('');
+    bindAnimButtons(peer, runners.get(peer.id));
+  }
 }
 
 function start() {
   // 默认房间码和桌宠客户端的 DEFAULT_ROOM 保持一致。
   // 以前默认取 sharecode，结果虚拟用户和真桌宠进了两个房间，互相看不见。
   T.room.value = 'yierbubu';
+  restoreEmpty();
 
-  T.add.addEventListener('click', createBot);
-  T.mirror.addEventListener('click', () => {
+  // 新建是一个入口，两种类型。空状态的两个按钮和标题栏的 ＋ 弹层走同一套。
+  const addBot = () => { closeAddPop(); createBot(); };
+  const addMirror = () => {
+    closeAddPop();
     createMirrorBot({
       list: T.list,
       roomInput: T.room,
       bots,
       seq: ++botSeq,
-      onEmpty: () => {
-        T.list.innerHTML = '<div class="empty">还没有虚拟用户。新建一个，它会以真实客户端的方式连进来</div>';
-      },
+      onEmpty: restoreEmpty,
       refreshGlobal,
     });
+  };
+  const closeAddPop = () => { document.getElementById('add-pop').hidden = true; };
+  T.add.addEventListener('click', (event) => {
+    event.stopPropagation();
+    const pop = document.getElementById('add-pop');
+    pop.hidden = !pop.hidden;
+  });
+  document.addEventListener('click', closeAddPop);
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAddPop(); });
+  document.getElementById('add-pop').addEventListener('click', (event) => {
+    event.stopPropagation();
+    const kind = event.target.closest('[data-add]')?.dataset.add;
+    if (kind === 'bot') addBot();
+    if (kind === 'mirror') addMirror();
+  });
+  // 空状态里的两个按钮
+  T.list.addEventListener('click', (event) => {
+    const kind = event.target.closest('[data-add]')?.dataset.add;
+    if (kind === 'bot') addBot();
+    if (kind === 'mirror') addMirror();
+  });
+  onIdleTextChange((idleText) => {
+    setAnimsFromIdleText(idleText);
+    repaintAnimGroups();
   });
 
   // 目标成员会变（谁来谁走），隔几秒对一次；不然点"揉他的头"时还没有 id。
@@ -307,8 +243,9 @@ function start() {
   // 房间码是"这一栏虚拟用户"的，改了就把在线的整体搬过去。
   // 用 change 不用 input：敲到一半的字符不能触发重连。
   T.room.addEventListener('change', () => {
+    const next = T.room.value.trim() || 'yierbubu';
     for (const bot of bots.values()) {
-      if (bot.socket?.readyState === 1) bot.reconnect?.();
+      if (bot.socket?.readyState === 1) bot.reconnect(next);
     }
   });
 }

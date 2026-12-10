@@ -42,6 +42,7 @@ const IDLE_TEXT = {
   boba: '在喝珍珠奶茶',
   noodle: '在吃泡面',
   drumstick: '在啃鸡腿',
+  cheekRub: '在揉脸',
   whistle: '在吹口哨',
   nosePick: '在抠鼻子',
   sleep: '趴着睡',

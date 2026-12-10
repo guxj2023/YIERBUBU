@@ -12,11 +12,17 @@ const els = {
 };
 
 let live = false;
+/** 快照里的动作文案表变了（第一次收到、或中继升级）时通知测试台。 */
+let onIdleText = null;
+export function onIdleTextChange(callback) {
+  onIdleText = callback;
+}
 
 /** 事件类别在流水里的标签。 */
 const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
 
 export function render(data) {
+  onIdleText?.(data.idleText);
   els.rooms.textContent = data.rooms;
   els.online.textContent = data.members;
   els.uptime.textContent = human(data.uptimeMs);

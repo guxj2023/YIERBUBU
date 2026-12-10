@@ -48,6 +48,12 @@ const passThroughHoverRecheckMs = 100;
 const contactProgress = 0.75;
 const minTapProgress = 0.94;
 const changeKeySeconds = 0.06;
+/**
+ * 鼠标停了多久把手收回键盘。本机和对端用同一个值：对端收到的 op 帧节流
+ * 已经和本机事件密度对齐（鼠标移动 / 滚轮都是 50ms），350ms 余量够扛网络抖动。
+ * 之前给对端 700 是补偿 250ms 的滚轮节流 —— 结果对端比本机晚收手一倍，
+ * 看着像两边不同步。根因在帧密度，不在超时。
+ */
 const mouseIdleDelayMs = 350;
 /**
  * 远端手势的过期时间。发送侧按住不动时会每 200ms 发一次心跳（touchRelay.ts），
@@ -71,6 +77,7 @@ const restReminderAnnouncement = '休息时间到';
 type PetAction =
   | { kind: 'key' | 'backgroundKey'; code: string; down: boolean }
   | { kind: 'mouse'; dx: number; dy: number }
+  | { kind: 'scroll' }
   | { kind: 'mouseButton'; button: MouseButton; down: boolean }
   | { kind: 'activity' }
   | { kind: 'reset' };
@@ -352,6 +359,11 @@ export async function createPetScene(
   /// 本机事件密（16ms 一次），瞬时赋值反而是对的，所以只在对端窗口启用。
   const mouseGoal = { ...mouse };
   let mouseGliding = options.local ? 0 : 1;
+  // 对端：收到一条 op 就从 mouseFrom 匀速走到 mouseGoal，走完一条 op 的时长。
+  // 之前是每帧追 goal 的 31% —— goal 每 50ms 反向一次的话，mouse 永远追不到头，
+  // 快速来回甩时幅度只剩四成。
+  const mouseFrom = { ...mouse };
+  let mouseGlideProgress = 1;
   const workstation = {
     pressDepths: depths,
     mouse,
@@ -418,7 +430,8 @@ export async function createPetScene(
     canvas.tabIndex = 0;
     canvas.title = '按住头顶揉一揉，按住左脸颊捏一捏，拖动身体或键盘移动桌宠，右键打开桌宠菜单';
     canvas.addEventListener('contextmenu', (event) => {
-      if (!options.local) return;
+      // 对方窗口也弹菜单（只有揉头 / 捏脸）。不 preventDefault 的话
+      // WKWebView 会弹自己的 Reload —— 之前对方窗口右键就是那个。
       event.preventDefault();
       resetMouseButtons();
       clearMouseClickEffects(80);
@@ -1643,6 +1656,14 @@ export async function createPetScene(
     }, mouseIdleDelayMs);
   }
 
+  // 滚轮：手放到鼠标上握着，鼠标本身不位移。
+  // 不借 moveMouse —— 零位移不伸手，本机和对端会不一致。
+  // refreshMouseIdleTimer 刷新的是「手在鼠标上」这个状态本身，不需要额外标记。
+  function scrollWheel(): void {
+    refreshMouseIdleTimer();
+    scheduleMotion();
+  }
+
   function setMouseButton(button: MouseButton, down: boolean): void {
     const motion = mouseButtons[button];
     if (down) {
@@ -1680,9 +1701,12 @@ export async function createPetScene(
         mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
         mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
       } else {
-        // 对端：把这一步加到目标上，实际位置由 animate 逐帧逼近。
+        // 对端：把这一步加到目标上，实际位置由 animate 在一条 op 的时长内匀速走过去。
         mouseGoal.x = Math.max(home.x - 10, Math.min(home.x + 10, mouseGoal.x + dx));
         mouseGoal.y = Math.max(home.y - 12, Math.min(home.y + 12, mouseGoal.y + dy));
+        mouseFrom.x = mouse.x;
+        mouseFrom.y = mouse.y;
+        mouseGlideProgress = 0;
         mouseGliding = 1;
       }
     }
@@ -1690,13 +1714,17 @@ export async function createPetScene(
     scheduleMotion();
   }
 
-  /** 每帧把鼠标往目标挪一点。对端帧稀（50ms），这样看是滑过去的，不是跳的。 */
+  /** 对端：收到一条 op 就在 op 间隔内匀速走到目标，到点即停。
+   *  不用「每帧追 31%」的缓动 —— goal 每 50ms 反向时 mouse 永远追不到头，
+   *  快速来回甩的幅度会被压掉一半以上。匀速走的话 op 间隔 = 走一步的时长，
+   *  幅度不压缩，只是帧率比本机低。 */
+  const mouseGlideMs = 50; // 和 Rust 的 MOUSE_OP_INTERVAL_MS 对齐
   function glideMouse(seconds: number): boolean {
     if (!mouseGliding) return false;
-    const blend = 1 - Math.exp(-22 * seconds);
-    mouse.x += (mouseGoal.x - mouse.x) * blend;
-    mouse.y += (mouseGoal.y - mouse.y) * blend;
-    if (Math.abs(mouseGoal.x - mouse.x) < 0.05 && Math.abs(mouseGoal.y - mouse.y) < 0.05) {
+    mouseGlideProgress = Math.min(1, mouseGlideProgress + seconds * 1000 / mouseGlideMs);
+    mouse.x = mouseFrom.x + (mouseGoal.x - mouseFrom.x) * mouseGlideProgress;
+    mouse.y = mouseFrom.y + (mouseGoal.y - mouseFrom.y) * mouseGlideProgress;
+    if (mouseGlideProgress >= 1) {
       mouse.x = mouseGoal.x;
       mouse.y = mouseGoal.y;
       mouseGliding = 0;
@@ -1803,6 +1831,13 @@ export async function createPetScene(
     return hitTestHead(headHitArea?.cheek, point);
   }
 
+  /** 告诉 Rust 钩子「正在手势」：这期间鼠标 drag 的位移已经通过 touch 帧传给对方了，
+   *  钩子别再发「移动鼠标」op —— 本机被手势守卫拦着不动，对方却在动。 */
+  function noteGestureActive(active: boolean): void {
+    if (!options.local) return;
+    void tauri?.core.invoke('set_gesture_active', { active }).catch(() => {});
+  }
+
   function stopHeadRub(): boolean {
     if (!headRubGesture) return false;
     const { pointerId } = headRubGesture;
@@ -1810,6 +1845,7 @@ export async function createPetScene(
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     canvas.classList.remove('head-rubbing');
     status.textContent = '';
+    noteGestureActive(false);
     return true;
   }
 
@@ -1821,6 +1857,7 @@ export async function createPetScene(
       if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
       canvas.classList.remove('head-rubbing');
       if (status.textContent === `正在捏${character}的脸`) status.textContent = '';
+      noteGestureActive(false);
     }
     if (immediate) {
       const wasActive = cheekPinch.amount > 0;
@@ -1871,11 +1908,13 @@ export async function createPetScene(
         canvas.classList.add('head-rubbing');
         resetPointer();
         scheduleMotion();
+        noteGestureActive(true);
       } else if (mouse && isOnHead(point)) {
         canvas.setPointerCapture(event.pointerId);
         headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
         canvas.classList.remove('head-rub-hover');
         canvas.classList.add('head-rubbing');
+        noteGestureActive(true);
         resetPointer();
         scheduleMotion();
       } else if (event.isPrimary) {
@@ -1897,6 +1936,7 @@ export async function createPetScene(
         cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
         cheekPinch.returning = false;
         resetPointer();
+        noteGestureActive(true);
         resetMouseButtons();
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
@@ -1908,6 +1948,7 @@ export async function createPetScene(
         canvas.setPointerCapture(event.pointerId);
         headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
         resetPointer();
+        noteGestureActive(true);
         resetMouseButtons();
         clearMouseClickEffects(80);
         canvas.classList.remove('head-rub-hover');
@@ -2050,6 +2091,9 @@ export async function createPetScene(
       if (payload.kind === 'mouse') {
         nativeMouse = true;
         moveMouse(payload.dx, payload.dy);
+      } else if (payload.kind === 'scroll') {
+        nativeMouse = true;
+        scrollWheel();
       } else if (payload.kind === 'mouseButton') {
         nativeMouse = true;
         setMouseButton(payload.button, payload.down);
@@ -2069,10 +2113,7 @@ export async function createPetScene(
     void onPeerTouch((payload) => {
       // 落在“我的宠物”上的手势才归主窗口；对方揉他自己那只由对方窗口负责。
       if (payload.target !== 'peer') return;
-      const state = { x: payload.x, y: payload.y, expires: payload.on ? performance.now() + touchTtlMs : 0 };
-      if (payload.kind === 'rub') remoteRub = state;
-      else remotePinch = state;
-      scheduleMotion();
+      setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', payload.x, payload.y, payload.on);
     });
     // 菜单里的互动：Rust 侧发的是 PetInteraction 的名字（noodle/tea/...）。
     void petWindow.listen<string>('pet-interact', ({ payload }) => {
@@ -2222,10 +2263,7 @@ export async function createPetScene(
     },
     release,
     moveMouse,
-    scrollWheel: () => {
-      moveMouse(2, -2);
-      scheduleMotion();
-    },
+    scrollWheel,
     markPeerIdentified: () => {
       peerCharacterKnown = true;
     },

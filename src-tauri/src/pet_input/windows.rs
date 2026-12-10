@@ -330,6 +330,7 @@ impl InputState {
         }
         if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
             super::note_mouse_scroll(&self.app);
+            self.send(PetAction::Scroll);
         }
         if dx != 0.0 || dy != 0.0 {
             super::note_mouse_move(&self.app, dx, dy);

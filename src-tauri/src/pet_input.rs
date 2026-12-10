@@ -8,12 +8,29 @@ use tauri::{AppHandle, Emitter, EventTarget};
 /// 状态页不怕高频 —— 同项会合并成 ×N 计数。
 const MOUSE_OP_INTERVAL_MS: u64 = 50;
 /// 滚轮一次能产生几十个事件，不节流会瞬间占满状态页的窗口。250ms 记一条。
-const SCROLL_OP_THROTTLE_MS: u64 = 250;
+// 和鼠标移动的 MOUSE_OP_INTERVAL_MS 对齐。之前是 250：对端收到「滚轮」的间隔
+// 250~300ms，而手收回超时是 350ms，网络一抖手就收一半又伸出去。
+// 对齐后两边信息密度一样，对端可以用回本机的 350ms 超时，收手时间也一致。
+const SCROLL_OP_THROTTLE_MS: u64 = MOUSE_OP_INTERVAL_MS;
 static LAST_MOUSE_OP_MS: AtomicU64 = AtomicU64::new(0);
 static LAST_SCROLL_OP_MS: AtomicU64 = AtomicU64::new(0);
 /// 两个上报点之间累积的位移。发瞬时增量会丢掉中间的移动 —— 快速划一下，
 /// 对方只看到几个零散的小步；发累计量才能还原轨迹。
 static PENDING_DX: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// 前端正在揉头 / 捏脸（鼠标在桌宠身上 drag）。这期间钩子照样会捕到 MouseDragged，
+/// 但那个位移已经通过 touch 帧的 x/y 传给对方了，再发一遍「移动鼠标」op 是重复的 ——
+/// 本机画面被手势守卫拦住不动，对方却在动，两边不一致。
+static GESTURE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[tauri::command]
+pub fn set_gesture_active(active: bool) {
+    GESTURE_ACTIVE.store(active, Ordering::Relaxed);
+    if !active {
+        // 收尾：手势期间攒的位移丢掉，别在松手那一刻一股脑发出去。
+        let _ = PENDING_DX.swap(0, Ordering::Relaxed);
+        let _ = PENDING_DY.swap(0, Ordering::Relaxed);
+    }
+}
 static PENDING_DY: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
 fn unix_ms() -> u64 {
@@ -37,6 +54,9 @@ pub(crate) fn note_mouse_scroll(app: &AppHandle) {
 }
 
 pub(crate) fn note_mouse_move(app: &AppHandle, dx: f64, dy: f64) {
+    if GESTURE_ACTIVE.load(Ordering::Relaxed) {
+        return;
+    }
     // 位移先累加（定点数，原子加法没有 f64 版本），到点一起发。
     PENDING_DX.fetch_add(dx.round() as i64, Ordering::Relaxed);
     PENDING_DY.fetch_add(dy.round() as i64, Ordering::Relaxed);
@@ -94,6 +114,9 @@ enum PetAction {
         button: MouseButton,
         down: bool,
     },
+    /// 滚轮。独立语义：手放到鼠标上握着，不位移。之前借 Mouse{0,0} 走 moveMouse，
+    /// 结果本机看不到（零位移不伸手），对端却走 scrollWheel 伸手 —— 两边不一致。
+    Scroll,
     Activity,
     Reset,
 }
