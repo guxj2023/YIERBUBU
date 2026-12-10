@@ -316,3 +316,29 @@ h2 {
   margin: 12px 0 0;
   color: #9c322e;
 }
+
+/* 房间区块：现阶段整组 disabled，用虚线边框代替灰掉，让人知道「有这回事但不让改」 */
+#room-fields[disabled] {
+  opacity: 0.55;
+  filter: grayscale(0.6);
+}
+#room-fields .switch-row input[type="text"] {
+  width: 140px;
+  padding: 4px 8px;
+  border: 1px solid #d9c8bf;
+  border-radius: 6px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+}
+.room-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.field-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #9c8a80;
+}

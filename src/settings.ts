@@ -28,8 +28,28 @@ const ranges = (['scale', 'opacity'] as const).map((kind) => ({
   input: document.querySelector<HTMLInputElement>(`#pet-${kind}`)!,
   output: document.querySelector<HTMLOutputElement>(`#${kind}-value`)!,
 }));
+/** 把当前房间配置填进设置页。现阶段只展示，字段是 disabled 的。 */
+async function loadRoom(): Promise<void> {
+  if (!tauri) return;
+  try {
+    const view = await tauri.core.invoke<{ companion: { enabled: boolean; room: string; nickname: string } }>('get_companion');
+    roomNick.value = view.companion.nickname || '';
+    roomCode.value = view.companion.room || '';
+    const hint = document.querySelector<HTMLParagraphElement>('#room-hint');
+    if (hint) {
+      hint.textContent = view.companion.enabled
+        ? `已加入「${view.companion.room}」`
+        : '还没加入房间';
+    }
+  } catch {
+    // 读不到就留空
+  }
+}
+
 const deviceDirection = document.querySelector<HTMLSelectElement>('#device-direction')!;
 const keyboardLayout = document.querySelector<HTMLSelectElement>('#keyboard-layout')!;
+const roomNick = document.querySelector<HTMLInputElement>('#room-nick')!;
+const roomCode = document.querySelector<HTMLInputElement>('#room-code')!;
 const autostartInput = document.querySelector<HTMLInputElement>('#autostart')!;
 const autostartGameModeRow = document.querySelector<HTMLDivElement>('#autostart-game-mode-row')!;
 const autostartGameModeInput = document.querySelector<HTMLInputElement>('#autostart-game-mode')!;
@@ -218,6 +238,7 @@ async function loadSettings(): Promise<void> {
     displayPreferences(preferences, overFullscreen);
     displayAutostart(autostart, autostartGameModeEnabled);
     displayMacosInput(macosInput);
+    void loadRoom();
     gameMode.hidden = gameModeEnabled === undefined;
     gameModeAction.hidden = gameModeEnabled === true;
     gameModeActive.hidden = gameModeEnabled !== true;

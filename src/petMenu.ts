@@ -11,6 +11,7 @@ interface PetMenuState {
 }
 
 type MenuActionPayload = string | { interact: string } | { touchPeer: { kind: 'rub' | 'pinch' } };
+
 type CategoryId = 'eat' | 'drink' | 'do';
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;

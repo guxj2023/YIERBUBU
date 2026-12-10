@@ -13,7 +13,7 @@ import { CHARACTERS, LAYOUTS, socketUrl } from './shared.js';
  *   seq      编号，用来起默认昵称
  *   extraClass 卡片附加的 class
  */
-export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', lockCharacter = false }) {
+export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', lockCharacter = false, preHtml = '' }) {
   const el = document.createElement('div');
   el.className = ('bot ' + extraClass).trim();
   el.innerHTML =
@@ -31,6 +31,7 @@ export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', 
         : '<select class="char" aria-label="角色">' + CHARACTERS.map((c) => '<option>' + c + '</option>').join('') + '</select>' +
       '<select class="layout" aria-label="键盘配列">' + LAYOUTS.map((l) => '<option value="' + l + '">' + l + '键</option>').join('') + '</select>') +
     '</div>' +
+    preHtml +
     '<button class="join primary wide">加入房间</button>' +
     '<div class="bot-tests" hidden>' + extraHtml + '</div>';
   list.querySelector('.empty')?.remove();
@@ -38,16 +39,17 @@ export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', 
 
   const q = (sel) => el.querySelector(sel);
   // 镜像没有这两个下拉，身份（角色 + 配列 + 是谁）由 mirror.js 通过 setIdentity 维护。
-  const identity = { source: '', character: CHARACTERS[0], keyboardLayout: LAYOUTS[0] };
+  // 加入前身份是空的，跟随条显示「—」；选了源才填。
+  const identity = { source: '', character: '', keyboardLayout: '' };
   const syncAvatar = () => {
     if (lockCharacter) {
-      el.querySelector('.bot-avatar').textContent = identity.character.slice(0, 1);
+      el.querySelector('.bot-avatar').textContent = identity.character ? identity.character.slice(0, 1) : '镜';
       const who = el.querySelector('.follow-who');
       const chr = el.querySelector('.follow-char');
       const lay = el.querySelector('.follow-layout');
       if (who) who.textContent = identity.source || '—';
-      if (chr) chr.textContent = identity.character;
-      if (lay) lay.textContent = identity.keyboardLayout + '键';
+      if (chr) chr.textContent = identity.character || '—';
+      if (lay) lay.textContent = identity.keyboardLayout ? identity.keyboardLayout + '键' : '—';
       return;
     }
     const who = q('.char').value;
@@ -179,12 +181,18 @@ export function testerPanels(keyOps, mouseOps, gestures, anims) {
   );
 }
 
-/** 镜像用户加入后的面板。 */
-export function mirrorPanel() {
+/** 镜像的「转发谁」：加入前就要选 —— 不选不知道跟谁，也就不该加入。 */
+export function mirrorSourcePanel() {
   return (
     '<div class="bot-fields">' +
-      '<label class="mirror-source">转发谁的 <select class="source" aria-label="转发谁的消息"><option value="">（加入后选人）</option></select></label>' +
-    '</div>' +
+      '<label class="mirror-source">转发谁 <select class="source" aria-label="转发谁的消息"><option value="">（先选人）</option></select></label>' +
+    '</div>'
+  );
+}
+
+/** 镜像加入后的面板。 */
+export function mirrorPanel() {
+  return (
     '<div class="mirror-stat">已转发 <b class="fwd-count">0</b> 帧</div>' +
     '<button class="leave quiet wide">退出房间</button>'
   );

@@ -5,14 +5,15 @@
 // 身份和连接走 peerCard 的公共骨架，这里只加「转发订阅」那一段。
 
 import { escapeHtml, sharecode, socketUrl } from './shared.js';
-import { createPeer, mirrorPanel } from './peerCard.js';
+import { createPeer, mirrorPanel, mirrorSourcePanel } from './peerCard.js';
 
-export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
+export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomInput }) {
   const id = 'mirror-' + seq;
   const peer = createPeer({
     id,
     list,
     extraHtml: mirrorPanel(),
+    preHtml: mirrorSourcePanel(),
     prefix: '镜像',
     seq,
     extraClass: 'mirror',
@@ -20,6 +21,8 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
     // 自己能选的话，源切角色时镜像不会跟着切。
     lockCharacter: true,
   });
+  // 没选人不能加入 —— 不知道跟谁，加了也是个空壳。
+  peer.q('.join').disabled = true;
   peer.q('.bot-avatar').textContent = '镜';
   bots.set(id, peer);
 
@@ -41,6 +44,9 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
     bot.room = peer.room;
     void refreshSources();
   };
+  // 加入前就得看到人列表：先选人再加入。房间码跟着输入框走。
+  void refreshSources();
+  roomInput?.addEventListener('change', () => { bot.source = ''; void refreshSources(); });
   peer.onReconnect = () => {
     watch?.close();
     watch = null;
@@ -56,8 +62,10 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
     try {
       const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
       const data = await res.json();
-      const room = (data.detail || []).find((item) => item.room === bot.room);
-      if (!room) { setTimeout(refreshSources, 500); return; }
+      // 加入前 bot.room 还是空的，房间码从输入框读
+      const roomName = bot.room || (roomInput?.value.trim() || 'yierbubu');
+      const room = (data.detail || []).find((item) => item.room === roomName);
+      if (!room) return;
       for (const m of room?.members || []) {
         characters.set(m.id, { character: m.character, keyboardLayout: m.keyboardLayout, nickname: m.nickname });
       }
@@ -72,6 +80,7 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal }) {
 
   q('.source').addEventListener('change', () => {
     bot.source = q('.source').value;
+    peer.q('.join').disabled = !bot.source;
     watch?.close();
     watch = null;
     if (!bot.source) return;
