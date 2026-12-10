@@ -119,15 +119,20 @@ async function start(): Promise<void> {
     onPrefs: (payload: PetPreferences) => dispatch('applyPrefs', [payload]),
     onState: (payload: PeerState) => {
       if (!isMine(payload)) return;
+      // 先记下「这是不是建窗后的第一条 state」，再把标记翻过去。
+      // 之前是先写 peerIdentified = true，下面又判 !peerIdentified，
+      // 条件永远为假 —— 回放整段是死代码，入场动画就看不到了。
+      const firstState = !peerIdentified;
       dispatch('_setCharacter', [payload.character]);
       // 第一条 state 只是"认人"：从下一条起换角色才演交接。
       dispatch('markPeerIdentified', []);
       peerIdentified = true;
       if (payload.keyboardLayout) dispatch('setPeerLayout', [payload.keyboardLayout]);
-      // Rust 侧记的最近一帧动作，只在建窗那一次推过来（push_peer_state），
-      // 补上窗口加载期间丢的那一帧。之后 update_peer 推的 state 也带 anim，
-      // 但那是旧帧，回放会把正在演的动作打断。
-      if (payload.anim && !peerIdentified) {
+      // 建窗时铃声补一帧：peerAnim 往往在 webview 还没起来时就到，
+      // call_peer 找不到窗口直接丢掉；Rust 侧 note_anim 记着最近一帧，
+      // 这里是它唯一的读者。之后的 state 也带 anim，但那是旧帧，
+      // 回放会打断正在演的动作，所以只在第一条 state 上补。
+      if (firstState && payload.anim) {
         try {
           const frame = JSON.parse(payload.anim) as AnimPayload & { id?: string };
           if (isMine(frame)) dispatch('_anim', [frame]);

@@ -13,7 +13,7 @@ import { CHARACTERS, LAYOUTS, socketUrl } from './shared.js';
  *   seq      编号，用来起默认昵称
  *   extraClass 卡片附加的 class
  */
-export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', lockCharacter = false, preHtml = '' }) {
+export function createPeer({ id, list, room, extraHtml, prefix, seq, extraClass = '', lockCharacter = false, preHtml = '' }) {
   const el = document.createElement('div');
   el.className = ('bot ' + extraClass).trim();
   el.innerHTML =
@@ -82,7 +82,8 @@ export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', 
     const socket = new WebSocket(socketUrl());
     peer.socket = socket;
     socket.onopen = () => {
-      peer.room = (document.getElementById('t-room').value.trim() || 'yierbubu');
+      // 房间由建它的那个房间区块传进来，中继和卡片都不再猜默认值。
+      peer.room = room;
       send({
         t: 'hello',
         room: peer.room,
@@ -137,15 +138,18 @@ export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', 
     }
     disconnect();
   });
-  q('.remove').addEventListener('click', () => {
-    peer.onRemove?.();
-    peer.socket?.close();
+  /**
+   * 彻底移除一张卡片：先撤 DOM，再断连接，最后通知调用方。
+   * 顺序是刻意的 —— onRemove 里通常要重算房间计数，得让它看到移除后的状态。
+   * list 现在是「房间的虚拟用户容器」，空了什么都不用塞，.room-block-bots:empty
+   * 会用 CSS 显示提示；塞 tpl-empty 会把「还没有房间」错放进房间里。
+   */
+  const dispose = () => {
     el.remove();
-    if (!list.querySelector('.bot')) {
-      // 空状态模板在 index.html 里（带两个创建入口），不在这里写死文案。
-      list.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
-    }
-  });
+    disconnect();
+    peer.onRemove?.();
+  };
+  q('.remove').addEventListener('click', dispose);
   q('.char')?.addEventListener('change', () => {
     syncAvatar();
     if (connected()) sendState();
@@ -163,7 +167,7 @@ export function createPeer({ id, list, extraHtml, prefix, seq, extraClass = '', 
     if (next.keyboardLayout) identity.keyboardLayout = next.keyboardLayout;
     syncAvatar();
   };
-  Object.assign(peer, { q, connected, send, sendState, paint, connect, disconnect, reconnect, syncAvatar, setIdentity });
+  Object.assign(peer, { q, connected, send, sendState, paint, connect, disconnect, reconnect, syncAvatar, setIdentity, dispose });
   return peer;
 }
 

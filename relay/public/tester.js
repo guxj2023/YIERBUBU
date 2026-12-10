@@ -5,7 +5,7 @@
 import { CHARACTERS, LAYOUTS, LAYOUT_KEYS, escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createMirrorBot } from './mirror.js';
 import { createPeer, testerPanels } from './peerCard.js';
-import { onIdleTextChange } from './status.js';
+import { onIdleTextChange, onRoomSelectChange } from './status.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「左键点击」，
 // 工作台以前发裸的「左键」，接收端只能两样都认。现在统一成前一种。
@@ -21,24 +21,29 @@ const GESTURES = [
   ['揉他的头', 'rub', 'peer'], ['捏他的脸', 'pinch', 'peer'],
 ];
 
-// 房间里那个真人（不是虚拟用户）。摸对方要指名投给他，否则会广播给所有人。
-let peerTarget = null;
+// 每个房间里那个真人（不是虚拟用户）。摸对方要指名投给他，否则会广播给所有人。
+// 多个房间各查各的 —— 房间 A 的虚拟用户不该去摸房间 B 的人。
+const humans = new Map(); // roomName -> memberId | null
 
-async function refreshPeerTarget() {
+async function refreshHumans() {
+  const names = [...rooms.keys()];
+  if (!names.length) return;
   try {
     const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
     const data = await res.json();
-    const room = (data.detail || []).find((item) => item.room === (T.room.value.trim() || 'yierbubu'));
-    const human = (room?.members || []).find((member) => member.id && !member.id.startsWith('bot-'));
-    peerTarget = human?.id ?? null;
+    for (const name of names) {
+      const room = (data.detail || []).find((item) => item.room === name);
+      const human = (room?.members || []).find((member) => member.id && !member.id.startsWith('bot-') && !member.id.startsWith('mirror-'));
+      humans.set(name, human?.id ?? null);
+    }
   } catch {
-    peerTarget = null;
+    // 拉不到就先当没人
   }
 }
 
 /** 一段手势。摸对方时带上 to，没找到人就退回广播。 */
-function gestureFrames(kind, target) {
-  const to = target === 'peer' ? peerTarget ?? undefined : undefined;
+function gestureFrames(kind, target, room) {
+  const to = target === 'peer' ? humans.get(room) ?? undefined : undefined;
   return [
     { t: 'touch', target, kind, x: 0, y: 0, on: true, to },
     { t: 'touch', target, kind, x: 16, y: 2, on: true, to },
@@ -103,39 +108,147 @@ const WALKS = {
 const bots = new Map(); // botId -> peer
 let botSeq = 0;
 const runners = new Map(); // botId -> runner
+/** roomName -> { name, el, listEl, countEl, bots: Map<id, peer> } */
+const rooms = new Map();
+
+/**
+ * 加过的房间名记在 localStorage 里。
+ * 虚拟用户是临时的（刷新就断），但「我这次在测哪几个房间」是有价值的上下文 ——
+ * 不记的话刷新之后区块全没了，中继上没人的房间也再选不回来。
+ */
+const ROOM_STORE = 'yierbubu.relay.rooms';
+function loadRoomNames() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(ROOM_STORE) || '[]');
+    return Array.isArray(raw) ? raw.filter((n) => typeof n === 'string' && n) : [];
+  } catch {
+    return [];
+  }
+}
+function saveRoomNames() {
+  try {
+    localStorage.setItem(ROOM_STORE, JSON.stringify([...rooms.keys()]));
+  } catch {
+    // 存不了就算了，只是刷新后要重选
+  }
+}
 
 const T = {
-  room: document.getElementById('t-room'),
   add: document.getElementById('t-add'),
-  mirror: document.getElementById('t-mirror'),
   bots: document.getElementById('s-bots'),
-  list: document.getElementById('t-bots'),
+  rooms: document.getElementById('t-rooms'),
+  pop: document.getElementById('add-pop'),
+  roomList: document.getElementById('room-list'),
+  newName: document.getElementById('room-new-name'),
+  newOk: document.getElementById('room-new-ok'),
 };
+
+function addMirror(room) {
+  const peer = createMirrorBot({
+    list: room.listEl,
+    room: room.name,
+    bots,
+    seq: ++botSeq,
+    onCreate: (created) => room.bots.set(created.id, created),
+    onCount: () => paintRoomCount(room),
+    refreshGlobal,
+  });
+  // 镜像自己删卡片时也要从房间的 bot 表里退掉，否则删房间会对着
+  // 已经销毁的 peer 再 dispose 一次（幂等但状态不一致）。
+  const inner = peer?.onRemove;
+  if (peer) peer.onRemove = () => { room.bots.delete(peer.id); inner?.(); };
+}
 
 function refreshGlobal() {
   T.bots.textContent = bots.size;
 }
 
-/** 最后一个虚拟用户退出后，把空状态引导放回来。 */
+function paintRoomCount(room) {
+  // 按 DOM 数，不按 room.bots —— 镜像由 mirror.js 自己建卡片，
+  // 漏登记就会显示「空房间」。
+  const cards = room.listEl.querySelectorAll('.bot').length;
+  const live = room.listEl.querySelectorAll('.bot.live').length;
+  room.countEl.textContent = cards ? `${cards} 个虚拟 · ${live} 在线` : '空房间';
+}
+
+/** 一个房间都没有时，放回引导。 */
 function restoreEmpty() {
-  if (bots.size === 0) {
-    T.list.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
+  if (rooms.size === 0) {
+    T.rooms.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
+    document.getElementById('t-empty-add')?.addEventListener('click', (event) => {
+      // 不 stopPropagation 的话，document 上的关闭逻辑会立刻把它关掉。
+      event.stopPropagation();
+      openRoomPop();
+    });
   }
+}
+
+/** 建一个房间区块。同名房间只建一次。 */
+function createRoom(name) {
+  const existing = rooms.get(name);
+  if (existing) return existing;
+  // 建第一个房间时把引导拿走，否则它会一直挂在那儿，房间排在它后面。
+  T.rooms.querySelector('.empty')?.remove();
+  const tpl = document.getElementById('tpl-room');
+  const el = tpl.content.firstElementChild.cloneNode(true);
+  el.querySelector('.room-block-name').textContent = name;
+  T.rooms.appendChild(el);
+  const room = {
+    name,
+    el,
+    listEl: el.querySelector('.room-block-bots'),
+    countEl: el.querySelector('.room-block-count'),
+    bots: new Map(),
+  };
+  rooms.set(name, room);
+  el.querySelector('.room-remove').addEventListener('click', () => removeRoom(name));
+  el.querySelectorAll('[data-add]').forEach((button) => {
+    button.addEventListener('click', () => {
+      if (button.dataset.add === 'bot') createBot(room);
+      else addMirror(room);
+    });
+  });
+  paintRoomCount(room);
+  restoreEmpty();
+  saveRoomNames();
+  void refreshHumans();
+  return room;
+}
+
+function removeRoom(name) {
+  const room = rooms.get(name);
+  if (!room) return;
+  // 拷成数组再遍历 —— dispose 会从 room.bots 里删自己。
+  // 必须走 dispose，不能只关 socket：镜像还有一条 watch 订阅，只关主 socket 会漏。
+  for (const peer of [...room.bots.values()]) {
+    runners.get(peer.id)?.stopAll();
+    peer.dispose?.();
+    bots.delete(peer.id);
+    runners.delete(peer.id);
+  }
+  room.el.remove();
+  rooms.delete(name);
+  humans.delete(name);
+  saveRoomNames();
+  refreshGlobal();
+  restoreEmpty();
 }
 
 
 /** 一个测试员：公共骨架 + 四组测试按钮。 */
-function createBot() {
+function createBot(room) {
   const seq = ++botSeq;
   const id = 'bot-' + seq;
   const peer = createPeer({
     id,
-    list: T.list,
+    list: room.listEl,
+    room: room.name,
     extraHtml: testerPanels(KEY_OPS, MOUSE_OPS, GESTURES, ANIMS),
     prefix: '测试员',
     seq,
   });
   bots.set(id, peer);
+  room.bots.set(id, peer);
 
   const q = peer.q;
   const botSend = (frame) => peer.send(frame);
@@ -150,14 +263,16 @@ function createBot() {
     if (!on) runner.stopAll();
     runner.paint();
     refreshGlobal();
+    paintRoomCount(room);
   };
-  peer.onConnected = () => void refreshPeerTarget();
+  peer.onConnected = () => void refreshHumans();
   peer.onRemove = () => {
     runner.stopAll();
     bots.delete(id);
     runners.delete(id);
+    room.bots.delete(id);
     refreshGlobal();
-    restoreEmpty();
+    paintRoomCount(room);
   };
   peer.onReconnect = () => runner.stopAll();
 
@@ -168,8 +283,8 @@ function createBot() {
   peer.el.querySelectorAll('[data-gesture]').forEach((b) => {
     b.addEventListener('click', () => {
       runner.interrupt();
-      void refreshPeerTarget().then(() => {
-        const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget);
+      void refreshHumans().then(() => {
+        const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget, room.name);
         frames.forEach((frame, index) => setTimeout(() => botSend(frame), index * GESTURE_INTERVAL_MS));
       });
     });
@@ -192,62 +307,105 @@ function repaintAnimGroups() {
   }
 }
 
+/** 房间已经建过就滚过去闪一下，没建过就建一个。两种都算「选中」。 */
+function focusRoom(name) {
+  const existing = rooms.get(name);
+  if (existing) {
+    existing.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    existing.el.classList.remove('room-block-flash');
+    void existing.el.offsetWidth; // 重启动画
+    existing.el.classList.add('room-block-flash');
+    return;
+  }
+  createRoom(name);
+}
+
+function openRoomPop() {
+  T.roomList.innerHTML = '<span class="pop-hint">读取中…</span>';
+  T.pop.hidden = false;
+  T.newName.value = '';
+  void (async () => {
+    // 候选 = 中继上存在的房间 ∪ 这次已经加过的房间。
+    // 之前只列「中继上有人、且没加过」的，于是加过就消失、空房间选不到。
+    const counts = new Map();
+    try {
+      const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
+      const data = await res.json();
+      for (const item of data.detail || []) {
+        counts.set(item.room, (item.members || []).length);
+      }
+    } catch {
+      // 读不到就当没有中继侧的信息，已有的房间名照样能列
+    }
+    const names = [...counts.keys()];
+    for (const name of rooms.keys()) if (!counts.has(name)) names.push(name);
+    names.sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b));
+
+    T.roomList.innerHTML = names.length
+      ? names.map((name) => {
+          const mine = rooms.has(name);
+          const live = counts.get(name) || 0;
+          const meta = mine ? '已添加' : live ? `${live} 人在线` : '空房间';
+          return '<button type="button" class="room-item' + (mine ? ' added' : '') + '" data-room="' +
+            escapeHtml(name) + '"><span class="room-item-name">' + escapeHtml(name) +
+            '</span><span class="room-item-meta">' + meta + '</span></button>';
+        }).join('')
+      : '<span class="pop-hint">中继上还没有房间，新建一个</span>';
+  })();
+}
+
+function closeRoomPop() {
+  T.pop.hidden = true;
+}
+
 function start() {
-  // 默认房间码和桌宠客户端的 DEFAULT_ROOM 保持一致。
-  // 以前默认取 sharecode，结果虚拟用户和真桌宠进了两个房间，互相看不见。
-  T.room.value = 'yierbubu';
+  // 先按上次记下的房间名把区块搭回来（虚拟用户不恢复，它们本来就是临时的）
+  for (const name of loadRoomNames()) createRoom(name);
   restoreEmpty();
 
-  // 新建是一个入口，两种类型。空状态的两个按钮和标题栏的 ＋ 弹层走同一套。
-  const addBot = () => { closeAddPop(); createBot(); };
-  const addMirror = () => {
-    closeAddPop();
-    createMirrorBot({
-      list: T.list,
-      roomInput: T.room,
-      bots,
-      seq: ++botSeq,
-      onEmpty: restoreEmpty,
-      refreshGlobal,
-    });
+  const addRoom = (name) => {
+    // 中继把房间名截到 32 字符。这里也截，否则区块名和中继里的房间名对不上，
+    // 左侧「房间里的人」会看起来有两个房间。
+    const trimmed = String(name || '').trim().slice(0, 32);
+    if (!trimmed) return;
+    focusRoom(trimmed);
+    closeRoomPop();
   };
-  const closeAddPop = () => { document.getElementById('add-pop').hidden = true; };
+
   T.add.addEventListener('click', (event) => {
     event.stopPropagation();
-    const pop = document.getElementById('add-pop');
-    pop.hidden = !pop.hidden;
+    if (T.pop.hidden) openRoomPop();
+    else closeRoomPop();
   });
-  document.addEventListener('click', closeAddPop);
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeAddPop(); });
-  document.getElementById('add-pop').addEventListener('click', (event) => {
+  document.addEventListener('click', closeRoomPop);
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeRoomPop(); });
+  T.pop.addEventListener('click', (event) => {
     event.stopPropagation();
-    const kind = event.target.closest('[data-add]')?.dataset.add;
-    if (kind === 'bot') addBot();
-    if (kind === 'mirror') addMirror();
+    const name = event.target.closest('[data-room]')?.dataset.room;
+    if (!name) return;
+    // 已添加的房间点一下是「跳过去」，没添加的是「加进来」。
+    focusRoom(name);
+    closeRoomPop();
   });
-  // 空状态里的两个按钮
-  T.list.addEventListener('click', (event) => {
-    const kind = event.target.closest('[data-add]')?.dataset.add;
-    if (kind === 'bot') addBot();
-    if (kind === 'mirror') addMirror();
+  T.newOk.addEventListener('click', () => addRoom(T.newName.value));
+  T.newName.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      addRoom(T.newName.value);
+    }
   });
+
+  // 左侧「房间里的人」点房间名 = 选中该房间，和右上角「＋ 房间」里选一个是一回事。
+  onRoomSelectChange((name) => focusRoom(name));
+
   onIdleTextChange((idleText) => {
     setAnimsFromIdleText(idleText);
     repaintAnimGroups();
   });
 
-  // 目标成员会变（谁来谁走），隔几秒对一次；不然点"揉他的头"时还没有 id。
-  void refreshPeerTarget();
-  setInterval(() => void refreshPeerTarget(), 4000);
-
-  // 房间码是"这一栏虚拟用户"的，改了就把在线的整体搬过去。
-  // 用 change 不用 input：敲到一半的字符不能触发重连。
-  T.room.addEventListener('change', () => {
-    const next = T.room.value.trim() || 'yierbubu';
-    for (const bot of bots.values()) {
-      if (bot.socket?.readyState === 1) bot.reconnect(next);
-    }
-  });
+  // 房间里的人会变（谁来谁走），隔几秒对一次；不然点「揉他的头」时还没有 id。
+  void refreshHumans();
+  setInterval(() => void refreshHumans(), 4000);
 }
 
 start();

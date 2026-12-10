@@ -7,11 +7,12 @@
 import { escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createPeer, mirrorPanel, mirrorSourcePanel } from './peerCard.js';
 
-export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomInput }) {
+export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refreshGlobal }) {
   const id = 'mirror-' + seq;
   const peer = createPeer({
     id,
     list,
+    room,
     extraHtml: mirrorPanel(),
     preHtml: mirrorSourcePanel(),
     prefix: '镜像',
@@ -24,6 +25,8 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
   // 没选人不能加入 —— 不知道跟谁，加了也是个空壳。
   peer.q('.join').disabled = true;
   peer.q('.bot-avatar').textContent = '镜';
+  onCreate?.(peer);
+  onCount?.();
   bots.set(id, peer);
 
   const q = peer.q;
@@ -35,6 +38,7 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
 
   peer.onToggle = (on) => {
     refreshGlobal();
+    onCount?.();
     if (!on) {
       watch?.close();
       watch = null;
@@ -44,9 +48,8 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
     bot.room = peer.room;
     void refreshSources();
   };
-  // 加入前就得看到人列表：先选人再加入。房间码跟着输入框走。
+  // 加入前就得看到人列表：先选人再加入。
   void refreshSources();
-  roomInput?.addEventListener('change', () => { bot.source = ''; void refreshSources(); });
   peer.onReconnect = () => {
     watch?.close();
     watch = null;
@@ -54,7 +57,7 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
   peer.onRemove = () => {
     watch?.close();
     bots.delete(id);
-    onEmpty?.();
+    onCount?.();
     refreshGlobal();
   };
 
@@ -62,15 +65,13 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
     try {
       const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
       const data = await res.json();
-      // 加入前 bot.room 还是空的，房间码从输入框读
-      const roomName = bot.room || (roomInput?.value.trim() || 'yierbubu');
-      const room = (data.detail || []).find((item) => item.room === roomName);
-      if (!room) return;
-      for (const m of room?.members || []) {
+      const found = (data.detail || []).find((item) => item.room === room);
+      if (!found) return;
+      for (const m of found.members || []) {
         characters.set(m.id, { character: m.character, keyboardLayout: m.keyboardLayout, nickname: m.nickname });
       }
       const options = ['<option value="">（选一个人）</option>']
-        .concat((room?.members || [])
+        .concat((found.members || [])
           .filter((m) => m.id && m.id !== id)
           .map((m) => '<option value="' + escapeHtml(m.id) + '">' + escapeHtml(m.nickname || m.id) + '</option>'));
       q('.source').innerHTML = options.join('');
@@ -108,4 +109,5 @@ export function createMirrorBot({ list, bots, seq, onEmpty, refreshGlobal, roomI
       q('.fwd-count').textContent = forwarded;
     };
   });
+  return peer;
 }

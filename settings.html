@@ -77,9 +77,8 @@
             <!-- 现阶段置灰：加入 / 离开房间的入口还没对外开放，先把配置露出来
                  让人知道有这回事，但不让改。等中继和配对流程定了再放开。 -->
             <fieldset disabled id="room-fields">
-              <label class="switch-row">昵称<input type="text" id="room-nick" maxlength="20" autocomplete="off"></label>
-              <label class="switch-row">房间码<input type="text" id="room-code" maxlength="32" autocomplete="off" placeholder="yierbubu"></label>
-              <p id="room-status" role="status"></p>
+              <label class="room-row">昵称<input type="text" id="room-nick" maxlength="20" autocomplete="off"></label>
+              <label class="room-row">房间码<input type="text" id="room-code" maxlength="32" autocomplete="off" placeholder="yierbubu"></label>
               <div class="room-actions">
                 <button type="button" id="room-join">加入房间</button>
               </div>

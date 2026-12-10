@@ -27,30 +27,48 @@
       <div class="panel-head">
         <h2>虚拟用户</h2>
         <div class="tools tester-head">
-          <label class="room-field">房间码 <input id="t-room" placeholder="yierbubu" value="" aria-label="房间码"></label>
           <div class="add-menu">
-            <button id="t-add" class="primary" title="新建虚拟用户">＋ 新建</button>
+            <button id="t-add" class="primary" title="选择或新建房间">＋ 房间</button>
             <div class="add-menu-pop" id="add-pop" hidden>
-              <button data-add="bot"><b>测试员</b><span>自己按键的虚拟用户，四组测试按钮</span></button>
-              <button data-add="mirror"><b>镜像</b><span>以另一个身份原样转发某人的帧</span></button>
+              <div class="pop-title">选择已有房间</div>
+              <!-- 中继上的房间 + 这次已经加过的房间，都在这里选 -->
+              <div class="room-list" id="room-list"></div>
+              <div class="pop-title">或新建</div>
+              <div class="room-new">
+                <input id="room-new-name" placeholder="房间码" maxlength="32" aria-label="新房间码">
+                <button id="room-new-ok">创建</button>
+              </div>
             </div>
           </div>
         </div>
       </div>
-      <div class="panel-body" id="t-bots"></div>
+      <div class="panel-body" id="t-rooms"></div>
     </main>
   </div>
 </div>
 <template id="tpl-empty">
   <div class="empty">
     <div class="empty-mark">＋</div>
-    <p>还没有虚拟用户</p>
-    <p class="empty-sub">以真实客户端的方式连进房间，用来测传输层。选一种：</p>
+    <p>还没有房间</p>
+    <p class="empty-sub">先选一个已有房间，或新建一个，再往里加虚拟用户</p>
     <div class="empty-actions">
-      <button class="primary" data-add="bot">新建测试员</button>
-      <button data-add="mirror">新建镜像</button>
+      <button class="primary" id="t-empty-add">选择或新建房间</button>
     </div>
   </div>
+</template>
+<template id="tpl-room">
+  <section class="room-block">
+    <header class="room-block-head">
+      <span class="room-block-name"></span>
+      <span class="room-block-count"></span>
+      <div class="room-block-actions">
+        <button type="button" data-add="bot">＋ 测试员</button>
+        <button type="button" data-add="mirror">＋ 镜像</button>
+        <button type="button" class="room-remove" title="删除这个房间" aria-label="删除这个房间">×</button>
+      </div>
+    </header>
+    <div class="room-block-bots"></div>
+  </section>
 </template>
 <script type="module" src="/status.js"></script>
 <script type="module" src="/tester.js"></script>

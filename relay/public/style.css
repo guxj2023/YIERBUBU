@@ -275,11 +275,89 @@ select {
 
 /* ---------- 虚拟用户卡片 ---------- */
 
-#t-bots {
+/* 房间区块：一个房间一横条，里面的虚拟用户卡片并排 */
+#t-rooms { display: flex; flex-direction: column; gap: 20px; }
+
+.room-block-flash {
+  animation: room-flash 900ms var(--ease);
+}
+
+@keyframes room-flash {
+  0% { border-color: var(--accent); }
+  100% { border-color: var(--line); }
+}
+
+.room-block {
+  border: 1px solid var(--line);
+  border-radius: var(--r-panel);
+  padding: 0 16px 16px;
+}
+
+.room-block-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+}
+
+.room-block-name {
+  font-size: 13px;
+  font-weight: 500;
+  font-family: var(--mono);
+}
+
+.room-block-count {
+  color: var(--text-3);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.room-block-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 6px;
+}
+
+.room-block-actions button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11px;
+  background: transparent;
+  border-color: var(--line);
+}
+
+.room-block-actions button:hover:not(:disabled) {
+  background: var(--raised);
+  border-color: var(--line-strong);
+}
+
+.room-block-actions .room-remove {
+  width: 24px;
+  padding: 0;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-3);
+  border-color: transparent;
+}
+
+.room-block-actions .room-remove:hover:not(:disabled) {
+  color: var(--danger);
+  background: rgba(229, 115, 95, 0.08);
+  border-color: transparent;
+}
+
+.room-block-bots {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
-  gap: 16px;
+  gap: 12px;
   align-items: start;
+}
+
+.room-block-bots:empty::after {
+  content: "空房间。用右上角的「＋ 测试员」加人";
+  color: var(--text-3);
+  font-size: 12px;
+  padding: 8px 0;
 }
 
 /* 卡片最宽 480：两组并排，不把一张卡拉成整行 */
@@ -491,7 +569,7 @@ button.wide {
   padding: 8px 0;
 }
 
-#t-bots > .empty {
+#t-rooms > .empty {
   grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
@@ -524,7 +602,7 @@ button.wide {
   position: absolute;
   top: calc(100% + 8px);
   right: 0;
-  width: 280px;
+  width: 300px;
   background: var(--raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-card);
@@ -551,6 +629,103 @@ button.wide {
 .add-menu-pop b { font-size: 12px; font-weight: 500; }
 .add-menu-pop span { font-size: 11px; color: var(--text-3); white-space: normal; line-height: 1.5; }
 
+.pop-title {
+  padding: 6px 12px 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.pop-hint {
+  display: block;
+  padding: 2px 12px 8px;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 6px 6px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* 选择器要比 .add-menu-pop button 更具体，否则 width:100% / 竖排压不下来 */
+.room-list .room-item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-keycap);
+  background: transparent;
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.room-list .room-item:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.room-item-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.room-item-meta {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.room-item.added .room-item-meta { color: var(--accent); }
+
+.room-new {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 6px;
+  border-top: 1px solid var(--line);
+}
+
+.room-new input {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  font-family: var(--mono);
+}
+
+.room-new button {
+  /* 覆盖 .add-menu-pop button 的 width:100% / 竖排 —— 那条是给选项按钮的，
+  用它会把输入框挤成 0 宽 */
+  width: auto;
+  height: 26px;
+  padding: 0 12px;
+  display: block;
+  text-align: center;
+  align-items: center;
+  /* .add-menu-pop button 把底和边都清了，不补就是一行纯文本 */
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  color: var(--text-2);
+}
+
+.room-new button:hover:not(:disabled) {
+  background: var(--hover);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
 /* ---------- 左侧：房间里的人 ---------- */
 
 .room { margin-bottom: 20px; }
@@ -560,10 +735,21 @@ button.wide {
   align-items: baseline;
   gap: 8px;
   margin: 16px 0 8px;
+  padding: 2px 4px;
+  margin-left: -4px;
+  border-radius: var(--r-keycap);
   font-size: 12px;
   font-weight: 400;
   color: var(--text-3);
+  cursor: pointer;
 }
+
+.room-title:hover {
+  color: var(--text-2);
+  background: var(--raised);
+}
+
+.room-title:hover .name { color: var(--text); }
 
 .room-title .name {
   color: var(--text-2);

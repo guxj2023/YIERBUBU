@@ -18,8 +18,20 @@ export function onIdleTextChange(callback) {
   onIdleText = callback;
 }
 
+/** 点左侧房间名 → 选中它（建区块或跳过去）。 */
+let onRoomSelect = null;
+export function onRoomSelectChange(callback) {
+  onRoomSelect = callback;
+}
+
 /** 事件类别在流水里的标签。 */
 const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
+
+els.list.addEventListener('click', (event) => {
+  const title = event.target.closest('.room-title');
+  const name = title?.dataset.room;
+  if (name) onRoomSelect?.(name);
+});
 
 export function render(data) {
   onIdleText?.(data.idleText);
@@ -29,7 +41,7 @@ export function render(data) {
   els.sub.textContent = live ? '实时' : '轮询';
 
   els.list.innerHTML = data.detail.length
-    ? data.detail.map((room) => '<section class="room"><h2 class="room-title">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
+    ? data.detail.map((room) => '<section class="room"><h2 class="room-title" data-room="' + escapeHtml(room.room) + '">房间 <span class="name">' + escapeHtml(room.room) + '</span></h2>' + (room.members.length
         ? '<div class="members">' + room.members.map((m) => renderMember(m, data)).join('') + '</div>'
         : '<div class="empty">房间里暂时没有人</div>') + '</section>').join('')
     : '<div class="empty">还没有人连上来</div>';

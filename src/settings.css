@@ -319,26 +319,57 @@ h2 {
 
 /* 房间区块：现阶段整组 disabled，用虚线边框代替灰掉，让人知道「有这回事但不让改」 */
 #room-fields[disabled] {
-  opacity: 0.55;
-  filter: grayscale(0.6);
+  /* 整块置灰，但别压太狠 —— 0.6 时文字基本看不清了 */
+  opacity: 0.75;
 }
-#room-fields .switch-row input[type="text"] {
-  width: 140px;
-  padding: 4px 8px;
-  border: 1px solid #d9c8bf;
-  border-radius: 6px;
+/* 房间区块是个表单，不是开关行：标签在上、控件满宽，按钮也满宽。
+   之前套 switch-row（左标签右控件）再挂一个右对齐按钮，宽度和对齐全是补丁。 */
+.room-row {
+  display: block;
+  padding: 8px 0 0;
+  font-size: 13px;
+  color: #725347;
+}
+
+.room-row input[type="text"] {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 10px;
+  border: 1px solid #e3d4cd;
+  border-radius: 7px;
+  background: #fffdfa;
+  color: #432c25;
   font: inherit;
-  color: inherit;
-  background: transparent;
 }
+
 .room-actions {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 8px;
+  padding: 12px 0 4px;
+}
+
+.room-actions button {
+  box-sizing: border-box;
+  width: 100%;
+  height: 30px;
+  /* 这页的按钮样式是按 .switch-row button 写的，房间区块不在 switch-row 里，
+     不补就会掉回浏览器默认样式 */
+  border: 1px solid #e3d4cd;
+  border-radius: 7px;
+  background: #f3e8e0;
+  color: #432c25;
+  font: inherit;
+  cursor: pointer;
+}
+
+.room-actions button:disabled {
+  cursor: default;
 }
 
 .field-hint {
-  margin: 8px 0 0;
+  /* 「已加入「yierbubu」」那一行，贴在按钮下面 */
+  margin: 10px 0 0;
   font-size: 12px;
-  color: #9c8a80;
+  color: #8a6f62;
 }
