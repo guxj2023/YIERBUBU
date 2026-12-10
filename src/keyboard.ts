@@ -226,7 +226,25 @@ const layoutSpecs: Record<KeyboardLayout, LayoutSpec> = {
     ],
     aliases: {
       Fn: 'MetaRight',
+      // 小键盘 → 87 键主键区的临时映射：87 没有数字键盘，对端用小键盘时
+      // 至少能在主键区亮一个对应的位置，而不是什么都不显示。
+      // 要撤掉的话删掉这一段就行。
       NumpadEnter: 'Enter',
+      Numpad0: 'Digit0',
+      Numpad1: 'Digit1',
+      Numpad2: 'Digit2',
+      Numpad3: 'Digit3',
+      Numpad4: 'Digit4',
+      Numpad5: 'Digit5',
+      Numpad6: 'Digit6',
+      Numpad7: 'Digit7',
+      Numpad8: 'Digit8',
+      Numpad9: 'Digit9',
+      NumpadDecimal: 'Period',
+      NumpadAdd: 'Equal',
+      NumpadSubtract: 'Minus',
+      NumpadMultiply: 'Digit8',
+      NumpadDivide: 'Slash',
     },
   },
   '98': {
