@@ -1556,12 +1556,16 @@ export async function createPetScene(
     sweat = null;
   }
 
-  function recordKeyPress(): void {
+  /**
+   * 记一次按键，按「持续快速打字 sweatDelayMs 才流汗」的门槛判定。
+   * 本地 keydown 和对端收到的按键帧都走这里 —— 流汗是这只宠物的状态，
+   * 谁在打字不重要，两边的判定必须一致。
+   */
+  function noteKeyForSweat(): void {
     const now = performance.now();
     if (now - lastKeyPressAt > rapidKeyGapMs) typingStartedAt = now;
     lastKeyPressAt = now;
     if (now - typingStartedAt <= sweatDelayMs) return;
-
     sweat = { startedAt: sweat?.startedAt ?? now, lastPressAt: now };
     window.clearTimeout(sweatIdleTimer);
     sweatIdleTimer = window.setTimeout(() => {
@@ -1574,7 +1578,7 @@ export async function createPetScene(
     if (inputs.has(source)) return;
     if (fromKeyboard) {
       forceWake();
-      recordKeyPress();
+      noteKeyForSweat();
     }
     const motion = motions.get(key) ?? { key, holds: 0, progress: 0, completingTap: false, expandedMousePaw: false };
     motion.expandedMousePaw = mouseIdleTimer === undefined;
@@ -2259,6 +2263,9 @@ export async function createPetScene(
     hold,
     holdCode: (source: string, code: string) => {
       const key = keyForCode(code, workstation.keyboardLayout);
+      // 对端窗口也是一只在打字的宠物，用同一套「持续快速按键 → 流汗」逻辑。
+      // 按键帧本来就在同步，不必再加网络字段；只记流汗，不动本机打字计时。
+      noteKeyForSweat();
       if (key) hold(source, key);
     },
     release,
