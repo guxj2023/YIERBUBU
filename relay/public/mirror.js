@@ -47,6 +47,13 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
   peer.onConnected = () => {
     bot.room = peer.room;
     void refreshSources();
+    // 断线时 onToggle(false) 会关掉 watch，重新加入必须重建。
+    // watch 单独断线时主 socket 还活着，不会被清；重试耗尽后它停在 CLOSED 上，
+    // 所以不能只判 `!watch`。
+    if (bot.source && (!watch || watch.readyState > 1)) {
+      watchRetry = 0;
+      watch = openWatch();
+    }
   };
   // 加入前就得看到人列表：先选人再加入。
   void refreshSources();
@@ -55,7 +62,7 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
     watch = null;
   };
   peer.onRemove = () => {
-    watch?.close();
+    // watch 由 onToggle(false) 清 —— dispose 会先 disconnect 再走到这里。
     bots.delete(id);
     onCount?.();
     refreshGlobal();
@@ -79,22 +86,24 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
     } catch { /* 拉不到人就先空着 */ }
   }
 
-  q('.source').addEventListener('change', () => {
-    bot.source = q('.source').value;
-    peer.q('.join').disabled = !bot.source;
-    watch?.close();
-    watch = null;
-    if (!bot.source) return;
-    // 选源后立刻把身份对齐一次，别等源下一次发 state。
-    const who = characters.get(bot.source);
-    if (who) {
-      peer.setIdentity({ source: who.nickname || bot.source, character: who.character, keyboardLayout: who.keyboardLayout });
-      if (peer.connected()) peer.sendState();
-    }
-    // 单开一条镜像订阅：只收原始帧，不进房间、不算在线成员。
-    watch = new WebSocket(socketUrl());
-    watch.onopen = () => watch.send(JSON.stringify({ t: 'watch', frames: true }));
-    watch.onmessage = (event) => {
+  /** 打开镜像订阅。转发全靠它，断线要能自己接回来。 */
+  let watchRetry = 0;
+  const openWatch = () => {
+    const socket = new WebSocket(socketUrl());
+    socket.onopen = () => {
+      watchRetry = 0;
+      socket.send(JSON.stringify({ t: 'watch', frames: true }));
+    };
+    socket.onclose = () => {
+      // 源被换掉或镜像退房时会主动 close()，那种情况不重连。
+      if (socket !== watch) return;
+      watchRetry += 1;
+      if (watchRetry > 20) return;
+      setTimeout(() => { if (socket === watch) watch = openWatch(); }, Math.min(1000 * watchRetry, 8000));
+    };
+    socket.onerror = () => socket.close();
+    // 处理器挂在 openWatch 里，重建出来的 watch 也要能收帧。
+    socket.onmessage = (event) => {
       let frame;
       try { frame = JSON.parse(event.data); } catch { return; }
       if (frame.id !== bot.source) return;
@@ -108,6 +117,23 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
       forwarded += 1;
       q('.fwd-count').textContent = forwarded;
     };
+    return socket;
+  };
+
+  q('.source').addEventListener('change', () => {
+    bot.source = q('.source').value;
+    peer.q('.join').disabled = !bot.source;
+    watch?.close();
+    watch = null;
+    if (!bot.source) return;
+    // 选源后立刻把身份对齐一次，别等源下一次发 state。
+    const who = characters.get(bot.source);
+    if (who) {
+      peer.setIdentity({ source: who.nickname || bot.source, character: who.character, keyboardLayout: who.keyboardLayout });
+      if (peer.connected()) peer.sendState();
+    }
+    // 单开一条镜像订阅：只收原始帧，不进房间、不算在线成员。
+    watch = openWatch();
   });
   return peer;
 }
