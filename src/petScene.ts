@@ -79,9 +79,9 @@ const menuTouchMs = 1_200;
  */
 const fishingCycleMs = 20 * 90; // fishing.ts: frameCount × fishingFrameMs
 const manualIdleMs: Partial<Record<IdleKind, number>> = {
-  fishing: 1_740 + fishingCycleMs * 4,
-  phone: 1_650 + 6_000,
-  sleep: 2_300 + 6_000,
+  fishing: 1_740 + fishingCycleMs * 2, // 两轮：拍鱼两下、眨一次眼
+  phone: 1_650 + 2_500,
+  sleep: 2_300 + 2_500,
 };
 /** 对端点击的按下时长：只看得到一下，长了像卡住。 */
 const mouseButtonPressMs = 120;
