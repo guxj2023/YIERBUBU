@@ -1,21 +1,70 @@
-# 把上游 main 合进陪伴模式分支
+# 把上游 main rebase 进陪伴模式分支
 
 `feat/companion` 相对 main 多出三样东西：`relay/`（中继服务）、`src/peer.ts`（对方窗口）、
 以及把 `main.ts` 的渲染层抽成的 `src/petScene.ts`。
 
-前两样是纯新增，合并时不会冲突。**麻烦全在第三样**：`petScene.ts` 是 `main.ts` 的分叉副本，
+前两样是纯新增，不会冲突。**麻烦全在第三样**：`petScene.ts` 是 `main.ts` 的分叉副本，
 而 `main.ts` 是上游改动最频繁的文件（最近 12 个提交里 12 个都碰了它）。
 
-## 一次合并的固定流程
+## 一次 rebase 的固定流程
 
 ```bash
 cd ~/Developer/Repos/YIERBUBU
 git fetch origin
 git log --oneline HEAD..origin/main          # 先看上游加了什么
-git merge origin/main --no-commit --no-ff    # 用 merge，不用 rebase
+git branch backup-before-rebase-$(date +%m%d) # 先留后路
+git rebase origin/main
 ```
 
-### 1. 简单冲突（先解，减少干扰）
+**注意：rebase 对上游客改一个动作的白名单补一行就够，但对我这边每条相关提交都会重放一次。**
+实测 16 个提交里只有 2 个冲突（第 1 个 petScene 抽取、第 13/14/16 个都集中在 `startIdle`
+那几行），其余自动过。
+
+### 1. 第 1 个提交必冲突：petScene 抽取
+
+上游往 `main.ts` 加的任何东西，都在我删掉的那个文件里。这个提交一冲突，
+解法和 merge 时一样：**`main.ts` 用我的薄包装，上游的增量靠三路合并落进 `petScene.ts`**。
+
+```bash
+git show origin/main:src/main.ts > /tmp/theirs.ts
+git show <分叉点>:src/main.ts > /tmp/base.ts
+cp src/petScene.ts /tmp/mine.ts
+git merge-file -p /tmp/mine.ts /tmp/base.ts /tmp/theirs.ts > /tmp/merged.ts
+```
+
+三个输入是「上游新版 / 分叉点旧版 / 我的重构版」。上一轮实测：24 个改动块只留下 8 处冲突，
+且全是「两边都要」——imports、状态声明、`startIdle`、`drawFrame`、`selectCharacter`、偏好监听、离场。
+
+**三路合并有静默重复**：上游那两块（`passThroughHoverOpacity`、整个状态声明块）如果
+我这边已有，`merge-file` 会当成「上游新增」再贴一遍，`tsc` 会报重复声明。
+解冲突时只挑**真正的增量行**，别整块照抄。
+
+### 2. 后续提交：只有 `startIdle` 会反复撞
+
+第 13/14/16 个提交都在改 `startIdle` 的手动时长，而上游在那里插了休息计时重置。
+固定解法：**取本提交的版本，把上游那几行补回去**。
+
+```ts
+    if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
+      restartRestTimer(now);
+    }
+```
+
+`src/localPrefs.ts` 和 `src/touchRelay.ts` 是**我独有的文件**（main 上没有），
+上游改 `PetPreferences` 加字段时它们不会冲突，只会报类型缺失 —— `tsc` 会指出来，按提示补。
+
+
+### 3. 解冲突的判据
+
+只有一条：**上游改了行为，我要保留的是「本地输入」这一层**。
+
+- `document.hidden` → 上游换成了 `isHidden()`（多了窗口显隐），用 `isHidden()`
+- 自动待机的条件 → 上游的条件 + `options.local`
+- `triggerInteraction` → 保留我的签名（吃 `IdleKind`、用 `isPlayableKind` 校验），
+  可见性判断换成 `isHidden()`
+- 离场、进场这类要广播给对端的 → 在上游的分支里补 `options.onAnim?.(...)`
+
+### 4. 简单冲突（先解，减少干扰）
 
 - `vite.config.ts` → 两个 input 列表取并集
 - `src-tauri/tauri.conf.json` → capability 的 windows 取并集；窗口尺寸取上游
@@ -23,7 +72,7 @@ git merge origin/main --no-commit --no-ff    # 用 merge，不用 rebase
 - `src-tauri/Cargo.lock` → `git checkout --theirs`，之后 `cargo check` 会自己补齐
 - `src-tauri/src/main.rs` → 模块声明和命令注册取并集
 
-### 2. desktop.rs
+### 5. desktop.rs
 
 以上游为准，然后补回三处陪伴改动：
 
@@ -36,34 +85,19 @@ git merge origin/main --no-commit --no-ff    # 用 merge，不用 rebase
 对端窗口管理（`peer_label` / `sync_peer_windows` / `relayout_peers` / `show_peer_window` /
 `begin_group_drag` 等）都在独立函数里，git 一般能自动合。
 
-### 3. petScene.ts（唯一需要手工判断的地方）
-
-```bash
-git show origin/main:src/main.ts > /tmp/theirs.ts
-git show <上一次合并的 main 提交>:src/main.ts > /tmp/base.ts
-git show HEAD:src/petScene.ts > /tmp/mine.ts
-git merge-file -p /tmp/theirs.ts /tmp/base.ts /tmp/mine.ts > /tmp/merged.ts
-```
-
-三个输入是「上游新版 / 上游旧版 / 我的重构版」，git 会把上游的改动自动落到重构版上，
-只留下真正打架的地方。上一轮 38 个改动块里只有 13 处冲突，这一轮 5 处。
-
-解冲突的判据只有一条：**上游改了行为，我要保留的是「本地输入」这一层**。
-
-- `document.hidden` → 上游换成了 `isHidden()`（多了窗口显隐），用 `isHidden()`
-- 自动待机的条件 → 上游的条件 + `options.local`
-- `triggerInteraction` → 保留我的签名（吃 `IdleKind`、用 `isPlayableKind` 校验），
-  可见性判断换成 `isHidden()`
-- 离场、进场这类要广播给对端的 → 在上游的分支里补 `options.onAnim?.(...)`
-
-### 4. 收尾核对
+### 6. 收尾核对
 
 ```bash
 npx tsc --noEmit
 cd src-tauri && cargo check
 cd src-tauri && cargo test          # check 不编测试，CI 就是在这挂的
 npx tauri build --bundles app       # 不要用默认 build，会连带打 dmg
+git push --force-with-lease origin feat/companion   # rebase 改写了历史，只能强推
 ```
+
+**中间提交编译不过是可以接受的**：`AnimKind` 那个类型错误在 `633fef4` 就有，
+要等第 6 个提交 `a8acc43` 才修掉 —— 那是原历史本来的样子，rebase 忠实重放即可，
+只要**最后一个提交** `tsc` 干净。
 
 `cargo test` 这一步不能省：测试模块里的结构体字面量不会被 `cargo check` 编译，
 字段删了也发现不了，CI 才会报 E0560。
@@ -74,6 +108,35 @@ npx tauri build --bundles app       # 不要用默认 build，会连带打 dmg
 输入入口（keydown / keyup / pointerdown / pointermove / contextmenu）都要看。
 
 装到 `/Applications` 后确认有**两个**窗口（主窗 + 对方窗口）。
+
+## 上游新增的功能必须能在对方窗口里跑
+
+对方窗口用的是同一个 `petScene.ts`，只是 `options.local = false`。上游每加一个功能，
+都要问一遍：**它在对方窗口里成立吗？**
+
+最近的实例：休息提醒在上游的 `main.ts` 里直接
+
+```ts
+const restButton = document.querySelector<HTMLButtonElement>('#rest-reminder-acknowledge')!;
+let projectionEnabled = projectionControl.checked;
+```
+
+搬进 `petScene.ts` 后，对方窗口里这两样都不存在 —— `positionRestReminderButton(null)`
+直接抛异常，整个场景起不来。
+
+固定做法：
+
+| 拿不准的东西 | 怎么处理 |
+|---|---|
+| 只有设置页 / 主窗才有的 DOM | `options.local ? querySelector(...) : null`，下游每处判空 |
+| 定时器、动画推进 | 函数开头 `if (!options.local) return;` |
+| 只属于「本机」的偏好（尺寸、透明度、配比） | 已经在 `applyLocalPrefs` 里，别绕过它 |
+| 要广播给对端的 | `options.onAnim?.(...)`；对方窗口不传这个回调，天然是空操作 |
+
+实测（无头浏览器跑 `peer.html`，不碰真实光标）：
+
+- 对方窗口零报错，动作能演（8/8 帧变化）
+- 主窗 `#rest-reminder-acknowledge` 存在、默认 hidden
 
 ## 每次都会忘的四件事
 
@@ -128,4 +191,4 @@ done
 
 `petScene.ts` 是一份 2000 行的分叉副本，每次上游改引擎都要移植一次。真正的解法是
 让 `main.ts` 只多一个十几行的接缝（暴露场景 API + `?peer=` 模式），对方窗口复用同一个
-`index.html`，副本消失。在那之前，这份文档就是每次合并的作业指导书。
+`index.html`，副本消失。在那之前，这份文档就是每次 rebase 的作业指导书。
