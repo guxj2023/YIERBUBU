@@ -72,8 +72,8 @@ const menuTouchMs = 1_200;
  * 菜单手动触发的长动作演多久 —— 按各自动作的一个完整周期算，不拍脑袋。
  *
  * 约定和短动作一致（teaDurationMs = 进入 + 一轮；bobaDurationMs = 进入 + N 轮）：
- * - fishing：进入 1740 + 20 帧 × 90ms 的一轮 × 4 轮。一轮里拍鱼、眨眼、
- *   气泡文字各变一次，摸四下才看得出是在摸鱼。
+ * - fishing：进入 1740 + 20 帧 × 90ms 的一轮 × 2 轮。一轮里拍鱼、眨眼、
+ *   气泡文字各变一次，两轮约 5.3 秒够看清。
  * - phone / sleep：这两个是持续状态机，没有"一轮"的概念，进入之后就是稳态。
  *   取进入 + 一段稳态，够看清动作即可。
  */
@@ -849,15 +849,16 @@ export async function createPetScene(
   }
 
   function startIdle(kind: IdleKind, now: number, manual = false): void {
-    // 手动触发的长动作给一个固定的结束时刻，否则它只会停在 8 分钟深度睡眠阈值上。
-    const manualMs = manualIdleMs[kind];
-    const until = manual && manualMs !== undefined ? now + manualMs : undefined;
+    // 手动触发的动作都要带时长：长动作没有 durationMs，不给 until 就只能停在
+    // 8 分钟深度睡眠阈值上；短动作也要带，否则对端按自动待机处理，一收 op 帧就被打断。
+    const manualMs = manual
+      ? manualIdleMs[kind] ?? (isShortIdle(kind) ? shortIdleActions[kind].durationMs : undefined)
+      : undefined;
+    const until = manualMs !== undefined ? now + manualMs : undefined;
     activeIdle = manual
       ? { kind, startedAt: now, manual: true, ...(until !== undefined ? { until } : {}) }
       : { kind, startedAt: now };
-    // 手动动作要告诉对端「这段演多久」，否则对端只能按自动待机的 8 分钟阈值收尾，
-    // 两边时长就不一样了。自动待机不带这个字段，两端仍按原逻辑走。
-    options.onAnim?.(kind, true, until !== undefined ? manualMs : undefined);
+    options.onAnim?.(kind, true, manualMs);
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -1370,8 +1371,7 @@ export async function createPetScene(
   function wakeFromIdle(force = false): void {
     const now = performance.now();
     lastActivityAt = now;
-    // 手动触发的动作免疫键鼠打断：用户刚点完，别被自己的鼠标碰一下就没了。
-    // 它不靠打断结束，靠自己的 until 收尾（manualLongIdleMs）。
+    // 手动触发的动作免疫键鼠打断，靠自己的 until 或 durationMs 收尾。
     if (!force && isManualInteractionActive()) return;
     pendingSleep = false;
     if (activeIdle !== null) {
@@ -2260,7 +2260,7 @@ export async function createPetScene(
       idleExit = null;
       // 带 ms 的是对端手动触发的动作：它和发起方一样免疫键鼠打断，
       // 到点自己收尾。不带 ms 的是自动待机，行为不变。
-      const manualNow = ms !== undefined;
+      const manualNow = typeof ms === 'number' && ms > 0;
       if (activeIdle?.kind !== kind) {
         startIdle(kind, now, manualNow);
       } else if (manualNow && activeIdle) {
@@ -2270,7 +2270,7 @@ export async function createPetScene(
         // 同一个动作重复 on：不重置起始时间，否则进度会倒退。
         status.textContent = `${character}${idleDescriptions[kind]}`;
       }
-      if (ms !== undefined && activeIdle && activeIdle.kind === kind) {
+      if (manualNow && activeIdle && activeIdle.kind === kind) {
         activeIdle.until = now + ms;
       }
       // 对方窗口也要把这段待机推到结束：主窗靠自己的待机定时器推进，
@@ -2324,6 +2324,9 @@ export async function createPetScene(
    */
   function playTouchFromMenu(kind: 'rub' | 'pinch'): void {
     if (exitStartedAt !== null) return;
+    // 这里不调 noteGestureActive —— 它在 !options.local 时直接 return，
+    // 而本方法只在对方窗口用（Rust 的 TouchPeer 只 call_peer，不走主窗）。
+    // 真实拖拽要调是因为主窗的手势期间要让 Rust 钩子停发「移动鼠标」op。
     const gesture = { pointerId: -1, start: { x: 0, y: 0 }, offset: { x: 0, y: 0 } };
     if (kind === 'rub') {
       headRubGesture = gesture;
