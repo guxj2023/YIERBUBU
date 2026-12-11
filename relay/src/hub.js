@@ -56,7 +56,12 @@ const HANDLERS = {
       noteEvent(member, 'anim', `未知动作 ${kind}`);
       return;
     }
-    broadcast(member.room, member.connId, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on }));
+    // ms 只在手动触发的长动作上出现。原样透传 —— 由两端自己决定怎么用，
+    // 中继不该替它们判断时长。
+    const ms = Number.isFinite(Number(frame.ms)) && Number(frame.ms) > 0
+      ? Math.min(Math.round(Number(frame.ms)), 60_000)
+      : null;
+    broadcast(member.room, member.connId, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on, ms }));
     member.idle = on && !special ? { kind, at: Date.now() } : null;
     // 动作只持续几秒，光靠 idle 一闪就没了。开始时往流水里落一条。
     if (on && IDLE_TEXT[kind]) noteEvent(member, 'anim', IDLE_TEXT[kind]);

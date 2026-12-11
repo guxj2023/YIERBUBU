@@ -92,7 +92,7 @@ function applyAnim(scene: PetScene, payload: AnimPayload): void {
     return;
   }
   // 其余都是待机动作（喝茶、玩手机、钓鱼、睡觉……），引擎自己按角色筛。
-  scene.setIdle(kind as Parameters<PetScene['setIdle']>[0], payload.on);
+  scene.setIdle(kind as Parameters<PetScene['setIdle']>[0], payload.on, payload.ms);
 }
 
 async function start(): Promise<void> {

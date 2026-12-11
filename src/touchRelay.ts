@@ -105,14 +105,20 @@ export interface AnimPayload {
   id: string;
   kind: AnimKind;
   on: boolean;
+  /**
+   * 只对手动触发的长动作有值：这段演多久（毫秒）。
+   * 带上它，对端才会和发起方一样免疫键鼠打断、到点自己收尾；
+   * 自动待机不带，两端仍按原有的深度睡眠阈值走。
+   */
+  ms?: number;
 }
 
 let lastAnim = '';
 
-export function sendAnim(kind: AnimKind, on: boolean): void {
-  const key = `${kind}:${on}`;
+export function sendAnim(kind: AnimKind, on: boolean, ms?: number): void {
+  const key = `${kind}:${on}:${ms ?? ''}`;
   // 同一个动画重复触发时不必再发（进场/离场各只有一次，摸鱼可能连续起停）。
   if (key === lastAnim) return;
   lastAnim = key;
-  void tauri?.core.invoke('send_companion_anim', { kind, on }).catch(() => {});
+  void tauri?.core.invoke('send_companion_anim', { kind, on, ms: ms ?? null }).catch(() => {});
 }

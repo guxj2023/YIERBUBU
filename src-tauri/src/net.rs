@@ -308,8 +308,10 @@ impl Hub {
             .map_err(|_| "连接已断开".to_string())
     }
 
-    fn send_anim(&self, kind: &str, on: bool) -> Result<(), String> {
-        self.send_frame(json!({ "t": "anim", "kind": kind, "on": on }))
+    fn send_anim(&self, kind: &str, on: bool, ms: Option<u64>) -> Result<(), String> {
+        // ms 只在手动触发的长动作上出现：对端收到它就知道该演多久、
+        // 并且要和自己一样免疫键鼠打断。自动待机不发这个字段。
+        self.send_frame(json!({ "t": "anim", "kind": kind, "on": on, "ms": ms }))
     }
 
     /// 揉头/捏脸。坐标是**相对桌宠的场景坐标**（600×500 那套），
@@ -435,14 +437,14 @@ pub fn set_companion(app: AppHandle, hub: State<'_, Hub>, companion: Companion) 
 
 /// 摸鱼、睡觉、进场、离场。只在起止时各发一次。
 #[tauri::command]
-pub fn send_companion_anim(hub: State<'_, Hub>, kind: String, on: bool) -> Result<(), String> {
+pub fn send_companion_anim(hub: State<'_, Hub>, kind: String, on: bool, ms: Option<u64>) -> Result<(), String> {
     // 不在这里维护白名单：调用方是引擎的 onAnim 回调，kind 已经被 isPlayableKind
     // 筛过。手写一份枚举的话，上游加动作时这里会漏（cheekRub 就漏过）。
     // 中继那边对不认识的 kind 会丢帧并落一条「未知动作」，可见。
     if kind.len() > 16 {
         return Err("动画名过长".into());
     }
-    hub.send_anim(&kind, on)
+    hub.send_anim(&kind, on, ms.map(|v| v.min(60_000)))
 }
 
 /// 揉头 / 捏脸的连续手势。拖拽时前端大约 30 Hz 调一次。
@@ -668,6 +670,8 @@ fn handle_incoming(app: &AppHandle, text: &str) {
                 "id": id,
                 "kind": value["kind"].as_str().unwrap_or("phone"),
                 "on": value["on"].as_bool().unwrap_or(false),
+                // 手动触发的长动作带时长：对端据此免疫键鼠打断并按此时长收尾。
+                "ms": value["ms"].as_u64(),
             });
             hub.note_anim(&id, &frame);
             call_peer(&app, &id, "onAnim", frame);

@@ -68,6 +68,12 @@ const touchTtlMs = 400;
  * 手势期间协同帧每 200ms 心跳续期，对端也会跟着演这么久。
  */
 const menuTouchMs = 1_200;
+/**
+ * 菜单手动触发的长动作（摸鱼 / 玩手机 / 趴睡）演多久。
+ * 这些动作没有 durationMs、靠循环帧推进，自动待机时由「8 分钟无活动」收尾；
+ * 手动触发不该等 8 分钟 —— 那时长尾会一直演到手酸，看起来像停不下来。
+ */
+const manualLongIdleMs = 8_000;
 /** 对端点击的按下时长：只看得到一下，长了像卡住。 */
 const mouseButtonPressMs = 120;
 const keyReleaseForMouse = 0.38;
@@ -252,7 +258,7 @@ export interface PetScene {
   markPeerIdentified(): void;
   recordActivity(): void;
   resetInput(): void;
-  setIdle(kind: IdleKind, on: boolean): void;
+  setIdle(kind: IdleKind, on: boolean, ms?: number): void;
   setEntrance(on: boolean): void;
   setExit(on: boolean): void;
   setCharacter(next: Character): void;
@@ -274,7 +280,7 @@ export interface PetSceneOptions {
   /** true=主窗：绑定本机输入、动作自己计时并外发；false=对方窗口：只由外部驱动。 */
   local: boolean;
   /** 动作状态变化时通知外部。主窗用它发 anim 帧，对方窗口不传。 */
-  onAnim?: (kind: IdleKind | 'entrance' | 'exit', on: boolean) => void;
+  onAnim?: (kind: IdleKind | 'entrance' | 'exit', on: boolean, ms?: number) => void;
   /** 对方窗口代表的那个人。揉他的宠物时用来指定投给谁。 */
   peerId?: string;
 }
@@ -508,7 +514,7 @@ export async function createPetScene(
   let sweat: { startedAt: number; lastPressAt: number } | null = null;
   let sweatIdleTimer: number | undefined;
   let lastActivityAt = performance.now();
-  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean } | null = null;
+  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean; until?: number } | null = null;
   let idleExit: IdleExit | null = null;
   let pendingSleep = false;
   let lastLongIdle: LongIdleKind | null = null;
@@ -834,8 +840,15 @@ export async function createPetScene(
   }
 
   function startIdle(kind: IdleKind, now: number, manual = false): void {
-    activeIdle = manual ? { kind, startedAt: now, manual: true } : { kind, startedAt: now };
-    options.onAnim?.(kind, true);
+    // 手动触发的长动作给一个固定的结束时刻，否则它只会停在 8 分钟深度睡眠阈值上。
+    const long = kind === 'fishing' || kind === 'phone' || kind === 'sleep';
+    const until = manual && long ? now + manualLongIdleMs : undefined;
+    activeIdle = manual
+      ? { kind, startedAt: now, manual: true, ...(until !== undefined ? { until } : {}) }
+      : { kind, startedAt: now };
+    // 手动动作要告诉对端「这段演多久」，否则对端只能按自动待机的 8 分钟阈值收尾，
+    // 两边时长就不一样了。自动待机不带这个字段，两端仍按原逻辑走。
+    options.onAnim?.(kind, true, until !== undefined ? manualLongIdleMs : undefined);
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -887,6 +900,13 @@ export async function createPetScene(
       if (entranceStartedAt !== null || exitStartedAt !== null) return;
       if (!activeIdle) return; // 空闲时不挑新动作；退场帧由 rAF 兜着
       const peerElapsed = now - activeIdle.startedAt;
+      // 对端手动触发的动作带了时长：到点自己收尾。
+      // 不带 until 的是自动待机，仍然只等对端发 off（原来的行为）。
+      if (activeIdle.until !== undefined && now >= activeIdle.until) {
+        beginIdleExit(now);
+        scheduleMotion();
+        return;
+      }
       if (isShortIdle(activeIdle.kind)) {
         const action = shortIdleActions[activeIdle.kind];
         const remaining = action.durationMs - peerElapsed;
@@ -902,11 +922,12 @@ export async function createPetScene(
       // 长待机（钓鱼 / 玩手机 / 趴睡）：等对端发 off，期间按帧推进。
       const enterMs = idleEnterDuration(activeIdle.kind);
       if (peerElapsed < enterMs) scheduleMotion();
-      const wait = peerElapsed < enterMs
+      let wait = peerElapsed < enterMs
         ? enterMs - peerElapsed
         : activeIdle.kind === 'fishing'
           ? fishingFrameMs
           : deskIdleFrameMs;
+      if (activeIdle.until !== undefined) wait = Math.min(wait, activeIdle.until - now);
       armIdleTimer(now, wait);
       return;
     }
@@ -950,9 +971,13 @@ export async function createPetScene(
       return;
     }
 
-    const deepSleepRemaining = activeIdle.kind !== 'sleep' ? lastActivityAt + deepSleepIdleMs - now : Infinity;
-    if (deepSleepRemaining <= 0) {
-      beginIdleExit(now, true);
+    // 手动触发的长动作有自己的结束时刻，不等 8 分钟深度睡眠阈值。
+    // 自动待机的行为不变（until 只在 manual 时才有值）。
+    const remainingMs = activeIdle.until !== undefined
+      ? activeIdle.until - now
+      : activeIdle.kind !== 'sleep' ? lastActivityAt + deepSleepIdleMs - now : Infinity;
+    if (remainingMs <= 0) {
+      beginIdleExit(now, activeIdle.until === undefined);
       scheduleMotion();
       return;
     }
@@ -965,7 +990,7 @@ export async function createPetScene(
       : activeIdle.kind === 'fishing'
         ? fishingFrameMs - (elapsed - fishingCycleStartMs + fishingEntryOffsetMs) % fishingFrameMs
         : deskIdleFrameMs;
-    armIdleTimer(now, Math.min(wait, deepSleepRemaining));
+    armIdleTimer(now, Math.min(wait, remainingMs));
   }
 
   // ---- 渲染 ----
@@ -1336,6 +1361,8 @@ export async function createPetScene(
   function wakeFromIdle(force = false): void {
     const now = performance.now();
     lastActivityAt = now;
+    // 手动触发的动作免疫键鼠打断：用户刚点完，别被自己的鼠标碰一下就没了。
+    // 它不靠打断结束，靠自己的 until 收尾（manualLongIdleMs）。
     if (!force && isManualInteractionActive()) return;
     pendingSleep = false;
     if (activeIdle !== null) {
@@ -2202,7 +2229,7 @@ export async function createPetScene(
 
   // ---- 对外接口：主窗在本机事件里调，对方窗口在收到对端帧时调。
   //      两条路到这里就完全一样了，后面的状态机和 render 只有一份。 ----
-  function setIdle(kind: IdleKind, on: boolean): void {
+  function setIdle(kind: IdleKind, on: boolean, ms?: number): void {
     // 未知种类直接丢。否则会掉进下面的长待机分支：activeIdle 永远不会结束，
     // 定时器按 33ms 一直跑，而 deskIdlePoseAt 又返回 null —— 画面静止，
     // CPU 却在空转。对端发来拼错的 kind 就能触发。
@@ -2222,10 +2249,20 @@ export async function createPetScene(
       // 这里要清掉，否则退场和新动作会同时画。
       wakeFromIdle();
       idleExit = null;
-      if (activeIdle?.kind !== kind) startIdle(kind, now);
-      else {
+      // 带 ms 的是对端手动触发的动作：它和发起方一样免疫键鼠打断，
+      // 到点自己收尾。不带 ms 的是自动待机，行为不变。
+      const manualNow = ms !== undefined;
+      if (activeIdle?.kind !== kind) {
+        startIdle(kind, now, manualNow);
+      } else if (manualNow && activeIdle) {
+        // 同一个动作重复 on：不重置起始时间（否则进度倒退），但要补上手动标记。
+        activeIdle.manual = true;
+      } else {
         // 同一个动作重复 on：不重置起始时间，否则进度会倒退。
         status.textContent = `${character}${idleDescriptions[kind]}`;
+      }
+      if (ms !== undefined && activeIdle && activeIdle.kind === kind) {
+        activeIdle.until = now + ms;
       }
       // 对方窗口也要把这段待机推到结束：主窗靠自己的待机定时器推进，
       // 那边没有，不排这一下的话补妆/喝茶会定格在最后一帧，

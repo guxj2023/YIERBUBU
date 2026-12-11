@@ -14,7 +14,7 @@ if (!canvas || !status || !context || !characters) {
 
 void createPetScene(canvas, context, status, characters, {
   local: true,
-  onAnim: (kind, on) => {
-    void sendAnim(kind, on);
+  onAnim: (kind, on, ms) => {
+    void sendAnim(kind, on, ms);
   },
 });
