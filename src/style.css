@@ -196,3 +196,15 @@ h1 {
   cursor: grabbing;
 }
 
+/* 休息提醒的确认按钮。位置和尺寸由 restReminder.ts 在运行时按场景坐标算。
+   本体是透明按钮，画面上的气泡和标题都画在 canvas 里。 */
+#rest-reminder-acknowledge {
+  position: absolute;
+  z-index: 2;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+  touch-action: manipulation;
+}
