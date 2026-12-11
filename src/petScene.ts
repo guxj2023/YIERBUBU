@@ -61,6 +61,13 @@ const mouseIdleDelayMs = 350;
  * 自动停，不会卡在脸上。
  */
 const touchTtlMs = 400;
+/**
+ * 菜单触发的揉头/捏脸持续多久。
+ * 真实拖拽是按多久算多久；菜单是一次点击，得给个够看清的长度 ——
+ * 400ms 刚抬手就没了，看不出在揉。1.2 秒大约是「揉两下」的观感。
+ * 手势期间协同帧每 200ms 心跳续期，对端也会跟着演这么久。
+ */
+const menuTouchMs = 1_200;
 /** 对端点击的按下时长：只看得到一下，长了像卡住。 */
 const mouseButtonPressMs = 120;
 const keyReleaseForMouse = 0.38;
@@ -2282,7 +2289,24 @@ export async function createPetScene(
     status.textContent = kind === 'rub' ? `正在揉${character}的头` : `正在捏${character}的脸`;
     updateSceneLabel();
     scheduleMotion();
-    // 和真实拖拽松手一样：播一小段后收起。协同的 off 帧也由 updateInput 发。
+
+    // 真实拖拽时 offset 跟着指针走。菜单没有指针，光把手按在那儿是张静帧，
+    // 看着不像在揉 —— 这里让它按正弦来回两下。offset 会随协同帧一起发出去，
+    // 所以对端看到的手势和这边完全一致。
+    const startedAt = performance.now();
+    const swing = (now: number): void => {
+      const elapsed = now - startedAt;
+      if (elapsed >= menuTouchMs) return;
+      const progress = elapsed / menuTouchMs;
+      const phase = Math.sin(progress * Math.PI * 4); // 两个来回
+      gesture.offset.x = kind === 'rub' ? phase * 16 : phase * 8;
+      gesture.offset.y = kind === 'rub' ? Math.sin(progress * Math.PI * 2) * 6 : 0;
+      scheduleMotion();
+      window.requestAnimationFrame(swing);
+    };
+    window.requestAnimationFrame(swing);
+
+    // 和真实拖拽松手一样：播一段后收起。协同的 off 帧也由 updateInput 发。
     window.setTimeout(() => {
       if (kind === 'rub') {
         if (headRubGesture === gesture) headRubGesture = null;
@@ -2291,7 +2315,7 @@ export async function createPetScene(
       }
       canvas.classList.remove('head-rubbing');
       scheduleMotion();
-    }, 400);
+    }, menuTouchMs);
   }
 
   return {
