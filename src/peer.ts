@@ -153,6 +153,10 @@ async function start(): Promise<void> {
       if (!isMine(payload)) return;
       dispatch('_op', [payload.op]);
     },
+    /** 菜单里点「揉揉头 / 捏捏脸」：在本窗口播一次自己的手势，协同由它自己发。 */
+    playTouchFromMenu: (kind: 'rub' | 'pinch') => {
+      dispatch('playTouchFromMenu', [kind === 'pinch' ? 'pinch' : 'rub']);
+    },
   };
 
   // 和主窗用同一个引擎。local:false = 不挂本机输入、不自己计时外发。

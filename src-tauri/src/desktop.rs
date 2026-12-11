@@ -1619,44 +1619,16 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
     }
     // 对方窗口右键：不需要主窗，提前处理。
     if let MenuAction::TouchPeer { kind, peer_id } = action {
-        let hub = app.state::<crate::net::Hub>();
         let kind = match kind {
             TouchKind::Rub => "rub",
             TouchKind::Pinch => "pinch",
         };
-        // 这一下要两边都看得见：
-        //   target=peer → 投给对方主窗，他看到自己被揉
-        //   onTouch(target=self) → 投给本地的对方窗口，我这边那只也要动
-        // 之前只发前者，右键的人自己屏幕上毫无反馈，看起来就是「点了没反应」。
-        hub.send_touch("peer", kind, 0.0, 0.0, true, Some(&peer_id))?;
-        let local = serde_json::json!({
-            "id": peer_id,
-            "target": "self",
-            "kind": kind,
-            "x": 0.0,
-            "y": 0.0,
-            "on": true,
-        });
-        crate::net::call_peer(app, &peer_id, "onTouch", local);
-        // 按下 → 400ms 后松开。对方主窗的 remoteRub / remotePinch 靠 TTL，
-        // 不发 off 的话他的手会一直举着。
-        let app = app.clone();
-        let peer_for_local = peer_id.clone();
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            if let Some(hub) = app.try_state::<crate::net::Hub>() {
-                let _ = hub.send_touch("peer", kind, 0.0, 0.0, false, Some(&peer_for_local));
-            }
-            let local = serde_json::json!({
-                "id": peer_for_local,
-                "target": "self",
-                "kind": kind,
-                "x": 0.0,
-                "y": 0.0,
-                "on": false,
-            });
-            crate::net::call_peer(&app, &peer_for_local, "onTouch", local);
-        });
+        // 只在这个窗口里播一次他自己的手势 —— 不另造动作帧、也不直接给对方投。
+        //
+        // 对方窗口（local=false）本来就会在 updateInput 里把本窗口的手势
+        // 以 target=peer + to=peerId 协同给对方，所以动作只有一条，
+        // 本地渲染和远端渲染看的是同一件事，视觉自然一致。
+        crate::net::call_peer(app, &peer_id, "playTouchFromMenu", serde_json::json!(kind));
         return Ok(());
     }
     if matches!(action, MenuAction::SwitchCharacter) {

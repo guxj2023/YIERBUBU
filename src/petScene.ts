@@ -253,6 +253,8 @@ export interface PetScene {
   /** 对方窗口按对端的键盘配列重画。主窗忽略。 */
   setPeerLayout(layout: string): void;
   setRemoteTouch(target: 'head' | 'cheek', x: number, y: number, on: boolean): void;
+  /** 菜单里点「揉揉头 / 捏捏脸」：当成这个窗口自己的一次手势播一遍，协同由它自己发。 */
+  playTouchFromMenu(kind: 'rub' | 'pinch'): void;
   scenePoint(event: PointerEvent): MousePosition;
   isOnHead(point: MousePosition): boolean;
   isOnCheek(point: MousePosition): boolean;
@@ -2259,6 +2261,39 @@ export async function createPetScene(
     scheduleMotion();
   }
 
+  /**
+   * 菜单里点「揉揉头 / 捏捏脸」：在这个窗口里播一次自己的手势。
+   *
+   * 关键是不另造动作帧 —— 直接构造和真实拖拽一模一样的手势对象，
+   * 渲染走同一条路径，协同也由 updateInput 里那段既有逻辑发（对方窗口
+   * local=false 时会以 target=peer + to=peerId 发出去）。所以只有一套
+   * 「动作」，本地和远端看的是同一件事，不存在两边各投一次。
+   */
+  function playTouchFromMenu(kind: 'rub' | 'pinch'): void {
+    if (exitStartedAt !== null) return;
+    const gesture = { pointerId: -1, start: { x: 0, y: 0 }, offset: { x: 0, y: 0 } };
+    if (kind === 'rub') {
+      headRubGesture = gesture;
+    } else {
+      cheekPinch.returning = false;
+      cheekPinchGesture = gesture;
+    }
+    canvas.classList.add('head-rubbing');
+    status.textContent = kind === 'rub' ? `正在揉${character}的头` : `正在捏${character}的脸`;
+    updateSceneLabel();
+    scheduleMotion();
+    // 和真实拖拽松手一样：播一小段后收起。协同的 off 帧也由 updateInput 发。
+    window.setTimeout(() => {
+      if (kind === 'rub') {
+        if (headRubGesture === gesture) headRubGesture = null;
+      } else if (cheekPinchGesture === gesture) {
+        cheekPinchGesture = null;
+      }
+      canvas.classList.remove('head-rubbing');
+      scheduleMotion();
+    }, 400);
+  }
+
   return {
     hold,
     holdCode: (source: string, code: string) => {
@@ -2271,6 +2306,7 @@ export async function createPetScene(
     release,
     moveMouse,
     scrollWheel,
+    playTouchFromMenu,
     markPeerIdentified: () => {
       peerCharacterKnown = true;
     },
