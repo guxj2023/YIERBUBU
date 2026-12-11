@@ -1804,7 +1804,12 @@ fn show_pet_menu(window: &WebviewWindow, x: f64, y: f64) -> tauri::Result<()> {
     desktop.pet_menu_focused.store(false, Ordering::Relaxed);
 
     let menu = if let Some(existing) = app.get_webview_window("pet-menu") {
+        // 窗口是复用的：上次是主窗菜单还是对方窗口菜单，前端靠 pet_menu_state 现查，
+        // 但它只在 focus 事件里查 —— 复用时窗口可能仍有焦点，focus 不再触发，
+        // 内容就停在上一次（实测：右键主窗后再右键对方窗口，弹的还是主菜单）。
+        // 所以显式通知一次，前端收到就重新 refresh。
         let _ = existing.emit("pet-menu-layout", expand_left);
+        let _ = existing.emit("pet-menu-opened", ());
         existing
     } else {
         let builder = WebviewWindowBuilder::from_config(app, &config)?;

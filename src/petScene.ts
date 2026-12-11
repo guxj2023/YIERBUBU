@@ -1709,6 +1709,7 @@ export async function createPetScene(
   // 不借 moveMouse —— 零位移不伸手，本机和对端会不一致。
   // refreshMouseIdleTimer 刷新的是「手在鼠标上」这个状态本身，不需要额外标记。
   function scrollWheel(): void {
+    if (!options.local && isManualInteractionActive()) return;
     refreshMouseIdleTimer();
     scheduleMotion();
   }
@@ -1738,6 +1739,9 @@ export async function createPetScene(
 
   function moveMouse(deltaX: number, deltaY: number): void {
     if (headRubGesture || cheekPinchGesture) return;
+    // 对端手动动作期间的鼠标位移不画：主窗那边 pointermove 被同一个守卫拦着，
+    // 这边不拦的话对方看到的鼠标就一直在动。
+    if (!options.local && isManualInteractionActive()) return;
     clearTypingIdle();
     if (!keyForMousePaw(true)) {
       // 换算桌面上的相对位移，在键盘左侧给鼠标留一小块活动范围；
@@ -2370,6 +2374,10 @@ export async function createPetScene(
   return {
     hold,
     holdCode: (source: string, code: string) => {
+      // 对端手动触发的动作期间，他那边的键鼠输入不落到画面上 —— 和主窗
+      // keydown 里 `isManualInteractionActive()` 那句一致，不然对方看到
+      // 这只一边吃泡面一边还在动鼠标打字。
+      if (!options.local && isManualInteractionActive()) return;
       const key = keyForCode(code, workstation.keyboardLayout);
       // 对端窗口也是一只在打字的宠物，用同一套「持续快速按键 → 流汗」逻辑。
       // 按键帧本来就在同步，不必再加网络字段；只记流汗，不动本机打字计时。
@@ -2384,6 +2392,7 @@ export async function createPetScene(
       peerCharacterKnown = true;
     },
     pressMouseButton: (button: MouseButton) => {
+      if (!options.local && isManualInteractionActive()) return;
       // 对端只发「点了一下」，没有抬起事件，短按一下再松。
       setMouseButton(button, true);
       window.setTimeout(() => setMouseButton(button, false), mouseButtonPressMs);

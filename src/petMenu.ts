@@ -348,5 +348,8 @@ void currentWindow?.listen<boolean>('pet-menu-layout', ({ payload }) => {
 
 window.addEventListener('focus', opened);
 window.addEventListener('blur', closeSubmenus);
+// 菜单窗口复用时 Rust 侧会显式发一次：主窗菜单 → 对方窗口菜单，peer 变了但窗口
+// 可能仍有焦点，focus 事件不再触发，不补这一次 refresh 就会弹上一次的内容。
+void currentWindow?.listen('pet-menu-opened', () => { opened(); }).catch(console.error);
 if (document.hasFocus()) opened();
 else void refresh().catch(console.error);
