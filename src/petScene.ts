@@ -69,11 +69,20 @@ const touchTtlMs = 400;
  */
 const menuTouchMs = 1_200;
 /**
- * 菜单手动触发的长动作（摸鱼 / 玩手机 / 趴睡）演多久。
- * 这些动作没有 durationMs、靠循环帧推进，自动待机时由「8 分钟无活动」收尾；
- * 手动触发不该等 8 分钟 —— 那时长尾会一直演到手酸，看起来像停不下来。
+ * 菜单手动触发的长动作演多久 —— 按各自动作的一个完整周期算，不拍脑袋。
+ *
+ * 约定和短动作一致（teaDurationMs = 进入 + 一轮；bobaDurationMs = 进入 + N 轮）：
+ * - fishing：进入 1740 + 20 帧 × 90ms 的一轮 × 4 轮。一轮里拍鱼、眨眼、
+ *   气泡文字各变一次，摸四下才看得出是在摸鱼。
+ * - phone / sleep：这两个是持续状态机，没有"一轮"的概念，进入之后就是稳态。
+ *   取进入 + 一段稳态，够看清动作即可。
  */
-const manualLongIdleMs = 8_000;
+const fishingCycleMs = 20 * 90; // fishing.ts: frameCount × fishingFrameMs
+const manualIdleMs: Partial<Record<IdleKind, number>> = {
+  fishing: 1_740 + fishingCycleMs * 4,
+  phone: 1_650 + 6_000,
+  sleep: 2_300 + 6_000,
+};
 /** 对端点击的按下时长：只看得到一下，长了像卡住。 */
 const mouseButtonPressMs = 120;
 const keyReleaseForMouse = 0.38;
@@ -841,14 +850,14 @@ export async function createPetScene(
 
   function startIdle(kind: IdleKind, now: number, manual = false): void {
     // 手动触发的长动作给一个固定的结束时刻，否则它只会停在 8 分钟深度睡眠阈值上。
-    const long = kind === 'fishing' || kind === 'phone' || kind === 'sleep';
-    const until = manual && long ? now + manualLongIdleMs : undefined;
+    const manualMs = manualIdleMs[kind];
+    const until = manual && manualMs !== undefined ? now + manualMs : undefined;
     activeIdle = manual
       ? { kind, startedAt: now, manual: true, ...(until !== undefined ? { until } : {}) }
       : { kind, startedAt: now };
     // 手动动作要告诉对端「这段演多久」，否则对端只能按自动待机的 8 分钟阈值收尾，
     // 两边时长就不一样了。自动待机不带这个字段，两端仍按原逻辑走。
-    options.onAnim?.(kind, true, until !== undefined ? manualLongIdleMs : undefined);
+    options.onAnim?.(kind, true, until !== undefined ? manualMs : undefined);
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
