@@ -627,7 +627,7 @@ pub(crate) fn eval_peer(window: &tauri::WebviewWindow, function: &str, args: &st
 /// webview，只有启动时就存在的窗口在事件路由表里。动作帧是瞬时的、轮询补不
 /// 回来，所以直接注入 JS。窗口还不存在就放弃 —— 建窗时由 get_companion
 /// 回放兜底。
-fn call_peer(app: &AppHandle, id: &str, function: &str, args: serde_json::Value) {
+pub(crate) fn call_peer(app: &AppHandle, id: &str, function: &str, args: serde_json::Value) {
     let label = crate::desktop::peer_label(id);
     let Some(window) = app.get_webview_window(&label) else {
         return;

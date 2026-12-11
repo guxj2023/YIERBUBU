@@ -1624,15 +1624,38 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             TouchKind::Rub => "rub",
             TouchKind::Pinch => "pinch",
         };
+        // 这一下要两边都看得见：
+        //   target=peer → 投给对方主窗，他看到自己被揉
+        //   onTouch(target=self) → 投给本地的对方窗口，我这边那只也要动
+        // 之前只发前者，右键的人自己屏幕上毫无反馈，看起来就是「点了没反应」。
         hub.send_touch("peer", kind, 0.0, 0.0, true, Some(&peer_id))?;
+        let local = serde_json::json!({
+            "id": peer_id,
+            "target": "self",
+            "kind": kind,
+            "x": 0.0,
+            "y": 0.0,
+            "on": true,
+        });
+        crate::net::call_peer(app, &peer_id, "onTouch", local);
         // 按下 → 400ms 后松开。对方主窗的 remoteRub / remotePinch 靠 TTL，
         // 不发 off 的话他的手会一直举着。
         let app = app.clone();
+        let peer_for_local = peer_id.clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(Duration::from_millis(400)).await;
             if let Some(hub) = app.try_state::<crate::net::Hub>() {
-                let _ = hub.send_touch("peer", kind, 0.0, 0.0, false, Some(&peer_id));
+                let _ = hub.send_touch("peer", kind, 0.0, 0.0, false, Some(&peer_for_local));
             }
+            let local = serde_json::json!({
+                "id": peer_for_local,
+                "target": "self",
+                "kind": kind,
+                "x": 0.0,
+                "y": 0.0,
+                "on": false,
+            });
+            crate::net::call_peer(&app, &peer_for_local, "onTouch", local);
         });
         return Ok(());
     }
