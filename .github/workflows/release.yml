@@ -93,6 +93,13 @@ jobs:
   build-macos:
     name: Build macOS universal DMG
     runs-on: macos-latest
+    env:
+      # 用和本地开发同一个自签名证书（YIERBUBU Dev）签名：macOS 的「输入监控」等 TCC 授权
+      # 按 designated requirement（bundle id + 证书叶子哈希）记忆，证书不变，自动更新换包后
+      # 权限不会掉。没配 APPLE_CERTIFICATE secret 时不设 identity，退回 Tauri 默认签名。
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_CERTIFICATE != '' && 'YIERBUBU Dev' || '' }}
 
     steps:
       - name: Checkout repository
@@ -152,6 +159,20 @@ jobs:
               exit 1
             fi
           done
+
+      # 签名身份变了 TCC 授权就会失效，所以这里把 identity / designated requirement 打出来并卡住回归。
+      - name: Verify macOS code signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/YIERBUBU.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dvvv "$app" 2>&1 | grep -E "Identifier=|Authority=|TeamIdentifier=" || true
+          codesign -d -r- "$app" 2>&1 | tail -n 1
+          if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
+            codesign -dvvv "$app" 2>&1 | grep -q "Authority=${APPLE_SIGNING_IDENTITY}" \
+              || { echo "::error::macOS app is not signed with ${APPLE_SIGNING_IDENTITY}"; exit 1; }
+          fi
 
       # hdiutil occasionally fails because the volume is busy; retry once.
       - name: Build universal DMG
