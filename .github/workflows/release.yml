@@ -53,7 +53,12 @@ jobs:
           version="${{ inputs.version }}"
           if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
           version="${version#v}"
-          node scripts/bump-version.mjs --version "$version"
+          current_version="$(node -p "require('./package.json').version")"
+          if [ "$version" = "$current_version" ]; then
+            echo "package.json already at ${version}; skipping version bump"
+          else
+            node scripts/bump-version.mjs --version "$version"
+          fi
 
       - name: Build Windows NSIS installer
         shell: pwsh
@@ -131,7 +136,12 @@ jobs:
           version="${{ inputs.version }}"
           if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
           version="${version#v}"
-          node scripts/bump-version.mjs --version "$version"
+          current_version="$(node -p "require('./package.json').version")"
+          if [ "$version" = "$current_version" ]; then
+            echo "package.json already at ${version}; skipping version bump"
+          else
+            node scripts/bump-version.mjs --version "$version"
+          fi
 
       # Only ship a universal (arm64 + x86_64) build for macOS.
       - name: Build universal app bundle
