@@ -97,7 +97,8 @@ jobs:
 
   build-macos:
     name: Build macOS universal DMG
-    runs-on: macos-latest
+    # arm64 公共 runner（macos-latest）近期排队很久甚至抢不到；universal 构建在 Intel runner 上交叉编译即可。
+    runs-on: macos-15-intel
     env:
       # 用和本地开发同一个自签名证书（YIERBUBU Dev）签名：macOS 的「输入监控」等 TCC 授权
       # 按 designated requirement（bundle id + 证书叶子哈希）记忆，证书不变，自动更新换包后
