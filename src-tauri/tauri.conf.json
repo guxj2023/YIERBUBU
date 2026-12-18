@@ -113,7 +113,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMzOEQ2N0E2NzFFRjA5MUYKUldRZkNlOXhwbWVOTTU2UktmYjVPWHNSNDhBK1hGM1ZZOGoxbmdtT21vS0pxUzBEL05MNG13YXIK",
       "endpoints": [
-        "https://wbapp-czqon3lr57tonx3oqvkxdd.apps.workbuddy.host/updater/latest.json?sharecode=N5J3AQJH6A",
+        "https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT",
         "https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json"
       ]
     }

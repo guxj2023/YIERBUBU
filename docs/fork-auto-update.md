@@ -4,7 +4,7 @@
 
 | 用途 | 地址 |
 | --- | --- |
-| 中继更新清单（主源） | `https://wbapp-czqon3lr57tonx3oqvkxdd.apps.workbuddy.host/updater/latest.json?sharecode=N5J3AQJH6A` |
+| 中继更新清单（主源） | `https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT` |
 | GitHub 更新清单（备源） | `https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json` |
 
 客户端代码在 `src-tauri/src/updater.rs`（`RELAY_MANIFEST_URL` / `GITHUB_MANIFEST_URL`），
@@ -13,7 +13,7 @@
 ## 中继网关如何托管安装包
 
 中继网关（`relay/` 目录，WorkBuddy 已发布应用「桌宠中继」，域名
-`wbapp-czqon3lr57tonx3oqvkxdd.apps.workbuddy.host`）新增了两个只读路由：
+`pet-companion-relay.app.workbuddy.host`，与陪伴模式共用同一个网关）新增了两个只读路由：
 
 - `GET /updater/latest.json?sharecode=...`：服务端实时拉取 GitHub 最新 Release 的
   `latest.json`，把其中各平台下载地址改写成中继的 `/updater/<文件名>.bin?sharecode=...`；
