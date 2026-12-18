@@ -65,9 +65,11 @@ cdhash，每次构建都变，更新后权限必掉。
 2. GitHub 仓库 `Settings → Secrets and variables → Actions` 新建：
    - `APPLE_CERTIFICATE` = 上面 base64 全文
    - `APPLE_CERTIFICATE_PASSWORD` = 导出时设置的 p12 密码
-3. `.github/workflows/release.yml` 的 `build-macos` 已读取这两个 secret 并设置
-   `APPLE_SIGNING_IDENTITY: YIERBUBU Dev`（未配置时退回 Tauri 默认 ad-hoc），构建后自动跑
+3. `.github/workflows/release.yml` 的 `build-macos` 会把 p12 手动导入临时 keychain，再设置
+   `APPLE_SIGNING_IDENTITY: YIERBUBU Dev`（未配置时退回 Tauri 默认签名），构建后自动跑
    `codesign --verify` 并检查 `Authority=YIERBUBU Dev`，签名不对直接失败。
+   不能用 Tauri 自带的 `APPLE_CERTIFICATE` 自动导入：它只识别 Apple 前缀的开发者证书，
+   自签名 `YIERBUBU Dev` 会在 `ResolveSigningIdentity` 阶段失败。
 
 验证：更新到 CI 构建的新版本后
 
