@@ -636,6 +636,20 @@ impl Desktop {
             .to_owned()
     }
 
+    /// 当前耳机佩戴偏好（是否戴上 + 配色），给陪伴协议当初始值。
+    /// 实际可见状态（待机/退场时会先摘下）由主窗耳机状态机通过
+    /// `set_companion_headphones` 上报，这里只在前端还没上报时兜底。
+    pub fn headphones(&self) -> (bool, String) {
+        let file = self.file.lock().unwrap();
+        let prefs = &file.saved.preferences;
+        let saved = prefs
+            .accessories
+            .get(&format!("builtin:{BUILTIN_AIRPODS_MAX_ID}"));
+        let on = saved.map(|state| state.enabled).unwrap_or(prefs.headphones);
+        let color = saved.and_then(|state| state.variant.clone()).unwrap_or_default();
+        (on, color)
+    }
+
     /// 给对方窗口建窗用：宽高（按本机缩放）、置顶、桌宠当前是否可见。
     pub(crate) fn peer_window_setup(&self) -> (f64, f64, bool, bool) {
         let file = self.file.lock().unwrap();

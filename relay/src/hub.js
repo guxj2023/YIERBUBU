@@ -20,9 +20,10 @@ function viewOf(member) {
     nickname: member.nickname,
     character: member.character,
     keyboardLayout: member.keyboardLayout,
-    // 帽子跟身份一起发：新成员第一帧 peer 就带帽子，别等对方下一次 state 才补上。
+    // 帽子、耳机跟身份一起发：新成员第一帧 peer 就带全，别等对方下一次 state 才补上。
     ...(member.hat ? { hat: member.hat } : {}),
     ...(member.selection ? { selection: member.selection } : {}),
+    ...(member.headphones ? { headphones: member.headphones } : {}),
   };
 }
 
@@ -48,14 +49,18 @@ const HANDLERS = {
   // 配列必须转过去 —— 对方窗口要按**我的**配列画键盘，否则我按下的键
   // 在对方画面上会落在错误的位置（104 的第 1 个数字键 vs 87 的）。
   state(member, frame) {
-    const { character, keyboardLayout, hat, selection, forward } = applyState(frame, member);
+    const { character, keyboardLayout, hat, selection, headphones, forward } = applyState(frame, member);
     // 只记变化：握手那条不算「切换」。
     if (member.character !== character) noteEvent(member, 'state', `换成了${character}`);
     if (member.keyboardLayout !== keyboardLayout) noteEvent(member, 'state', `配列换成${keyboardLayout}`);
+    const wasWearing = member.headphones?.on === true;
+    const isWearing = headphones?.on === true;
+    if (wasWearing !== isWearing) noteEvent(member, 'state', isWearing ? '戴上了耳机' : '摘下耳机');
     member.character = character;
     member.keyboardLayout = keyboardLayout;
     member.hat = hat;
     member.selection = selection;
+    member.headphones = headphones;
     member.state = forward;
     broadcast(member.room, member.connId, forward);
   },
@@ -156,7 +161,7 @@ function mirror(frameWatchers, member, frame) {
  *   onChange  —— 房间成员或操作流水变了，调用方据此推快照给状态页
  *   startedAt —— 服务启动时间，算 uptime 用
  */
-function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, clientIp, clientRegion }) {
+function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, version, clientIp, clientRegion }) {
   let member = null;
 
   function drop() {
@@ -222,7 +227,7 @@ function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt,
     if (frame.t === 'watch') {
       if (frame.frames) onFrames?.(socket);
       else onWatch?.(socket);
-      socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt) }));
+      socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt, version) }));
       return;
     }
 

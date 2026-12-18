@@ -16,15 +16,19 @@
       <span>虚拟 <b id="s-bots">0</b></span>
       <span>运行 <b id="s-uptime">-</b></span>
     </div>
+    <div class="meta">
+      <span class="release" id="s-release" data-state="loading" title="最新客户端版本 / 发布时间">客户端 —</span>
+      <span class="version" id="s-version" title="中继版本 / 本次启动时间">—</span>
+    </div>
   </header>
   <div class="workspace">
     <main class="panel main">
       <div class="panel-head">
         <h2>房间</h2>
-        <span class="hint" id="sub">正在连接</span>
+        <span class="hint" id="sub" data-state="connecting">正在连接</span>
         <div class="tools tester-head">
           <div class="add-menu">
-            <button id="t-add" class="primary" title="选择或新建房间">＋ 房间</button>
+            <button id="t-add" class="primary" title="选择或新建房间"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>房间</button>
             <div class="add-menu-pop" id="add-pop" hidden>
               <div class="pop-title">选择已有房间</div>
               <!-- 中继上的房间 + 这次已经加过的房间，都在这里选 -->
@@ -44,7 +48,7 @@
 </div>
 <template id="tpl-empty">
   <div class="empty">
-    <div class="empty-mark">＋</div>
+    <div class="empty-mark"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></div>
     <p>还没有房间</p>
     <p class="empty-sub">选一个中继上已有的房间，或新建一个；真实用户和虚拟用户都在房间下面</p>
     <div class="empty-actions">
@@ -58,15 +62,21 @@
       <span class="room-block-name"></span>
       <span class="room-block-count"></span>
       <div class="room-block-actions">
-        <button type="button" data-add="bot">＋ 测试员</button>
-        <button type="button" data-add="mirror">＋ 镜像</button>
-        <button type="button" class="room-remove" title="从这个工作台移除" aria-label="从这个工作台移除">×</button>
+        <button type="button" data-add="bot"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>测试员</button>
+        <button type="button" data-add="mirror"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>镜像</button>
+        <button type="button" class="room-remove" title="从这个工作台移除" aria-label="从这个工作台移除"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
       </div>
     </header>
-    <!-- 房间是容器：真实成员（只读）和虚拟用户（可操作）都在同一个格子里 -->
+    <!-- 房间是容器：真实用户（只读）和虚拟用户（可操作）分成两个区 -->
     <div class="room-block-body">
-      <div class="room-block-people"></div>
-      <div class="room-block-bots"></div>
+      <section class="room-zone zone-people">
+        <div class="zone-head"><span>真实用户</span><b class="zone-count"></b></div>
+        <div class="room-block-people"></div>
+      </section>
+      <section class="room-zone zone-bots">
+        <div class="zone-head"><span>虚拟用户</span><b class="zone-count"></b></div>
+        <div class="room-block-bots"></div>
+      </section>
     </div>
   </section>
 </template>

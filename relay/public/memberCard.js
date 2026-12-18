@@ -11,6 +11,7 @@ function headHtml(m, data) {
   const avatarClass = m.character === '布布' ? 'bot-avatar bubu' : 'bot-avatar';
   // 配列号是客户端上报的（服务端只截长度不白名单），进 DOM 前转义。
   const layout = m.keyboardLayout ? escapeHtml(m.keyboardLayout) + '键 · ' : '';
+  const hp = m.headphones && m.headphones.on ? '戴耳机 · ' : '';
   const ip = m.ip
     ? '<span class="ip">' + escapeHtml(m.region ? m.region + ' ' + m.ip : m.ip) + '</span>'
     : '';
@@ -20,7 +21,7 @@ function headHtml(m, data) {
   const idle = m.idle ? escapeHtml((data.idleText || {})[m.idle.kind] || ('动作 ' + m.idle.kind)) : '';
   return '<span class="' + avatarClass + '">' + who + '</span>' +
     '<div class="member-name"><span class="status-dot"></span>' + escapeHtml(m.nickname) + '</div>' +
-    '<div class="member-meta">' + layout + human(m.connectedMs) + ip + '</div>' +
+    '<div class="member-meta">' + layout + hp + human(m.connectedMs) + ip + '</div>' +
     '<div class="member-now">' + idle + '</div>';
 }
 

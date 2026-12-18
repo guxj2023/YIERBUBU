@@ -96,6 +96,29 @@ pub fn set_companion_idle(app: AppHandle, elapsed_ms: Option<u64>) -> Result<(),
     Ok(())
 }
 
+/// 主窗耳机可见状态变化：是否戴着 + AirPods Max 配色（空串 = 按角色默认）。
+/// 状态机在主窗前端（待机/退场等会先摘下），这里只记下来并广播 state；
+/// 对端窗口据此播放戴/摘过渡，中继也会把最新 state 留给后进房间的人。
+#[tauri::command]
+pub fn set_companion_headphones(app: AppHandle, on: bool, color: String) -> Result<(), String> {
+    let Some(hub) = app.try_state::<Hub>() else {
+        return Ok(());
+    };
+    let next = HeadphonesView {
+        on,
+        color: color.chars().take(16).collect(),
+    };
+    {
+        let mut current = hub.my_headphones.lock().unwrap();
+        if current.as_ref() == Some(&next) {
+            return Ok(());
+        }
+        *current = Some(next);
+    }
+    broadcast_state(&app);
+    Ok(())
+}
+
 /// 动画名是否合法：和中继 protocol.js 的 ACTION_ID 完全一致
 /// （`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`），两边规则漂移会出现「本地发得出去、
 /// 中继当未知动作丢掉」的静默丢帧。

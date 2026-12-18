@@ -366,6 +366,12 @@ async function startBearScene(
   const headphones = new HeadphoneController();
   let startupHeadphones = false;
   let startupHeadphoneColor: AirPodsMaxColor | null = null;
+  /** 最近一次同步给陪伴中继的耳机状态（`on:color`），用来去重。 */
+  let lastPublishedHeadphones = '';
+  /** 对方窗口：远端动作要摘耳机时先排队，等摘完再开始（虚拟用户不会先发 off 状态）。 */
+  let peerQueuedIdle: { kind: IdleKind; ms?: number; elapsed?: number } | null = null;
+  /** 对方窗口：远端退场时若耳机还戴着，先排队等摘完再播退场（和主窗先摘再下班一致）。 */
+  let peerQueuedExit = false;
   let accessoryStates: Record<string, SavedAccessoryState> = {};
   let nativeFrameEnabled = true;
   let nativeFrameVisible = false;
@@ -1299,6 +1305,8 @@ async function startBearScene(
       return;
     }
     advanceHeadphones(now);
+    // 待机取消等路径会在不走 updateSceneLabel 的情况下把耳机戴回去，这里兜底同步给陪伴模式。
+    publishHeadphones();
     if (exitStartedAt !== null) {
       const elapsed = Math.min(now - exitStartedAt, exitDuration);
       fishingFrameVisible = false;
@@ -1428,7 +1436,25 @@ async function startBearScene(
     return characters.querySelector<HTMLInputElement>('input:checked')?.value === '布布' ? '布布' : '一二';
   }
 
+  /**
+   * 把本机耳机的可见状态同步给陪伴模式：对端窗口据此播放戴/摘过渡。
+   * 只在主窗发；对方窗口的耳机由对端 state 驱动，不反向广播。
+   * 戴着/正在戴 = on，摘下/正在摘 = off，对端按自己的时钟补齐过渡动画。
+   */
+  function publishHeadphones(): void {
+    if (peerMode || !tauri) return;
+    const on = !activeVectorRuntime && (headphones.phase === 'puttingOn' || headphones.phase === 'wearing');
+    const color = headphones.configuredColor ?? '';
+    const key = `${on ? 1 : 0}:${color}`;
+    if (key === lastPublishedHeadphones) return;
+    lastPublishedHeadphones = key;
+    void tauri.core.invoke('set_companion_headphones', { on, color }).catch(() => {
+      if (lastPublishedHeadphones === key) lastPublishedHeadphones = '';
+    });
+  }
+
   function updateSceneLabel(): void {
+    publishHeadphones();
     if (activeVectorRuntime) {
       canvas.setAttribute('aria-label', runtimeHost.member.name);
       return;
@@ -1492,7 +1518,7 @@ async function startBearScene(
 
   function isHeadphonePutOnBlocked(): boolean {
     return (
-      isHidden()
+      (!peerMode && isHidden())
       || exitStartedAt !== null
       || pendingExit
       || entranceStartedAt !== null
@@ -1552,6 +1578,8 @@ async function startBearScene(
     if (hpEnabled !== headphones.desired) {
       setHeadphonesEnabled(hpEnabled);
     } else if (colorChanged || activeVectorRuntime || hatChanged) {
+      // 换色也要让对端窗口跟着换：updateSceneLabel 里会顺带把耳机状态广播出去。
+      updateSceneLabel();
       render();
     }
   }
@@ -1588,12 +1616,18 @@ async function startBearScene(
     const { readyAction, changed } = headphones.advance(now);
     if (changed) updateSceneLabel();
     if (readyAction?.kind === 'exit') {
-      beginExitAnimation(now);
+      // 主窗戴耳机退场：摘完耳机才开始退场动画；对方窗口同理，只是不广播 anim。
+      if (peerMode) startPeerExit(now);
+      else beginExitAnimation(now);
       return;
     }
     // Character switches and rest reminders use the latest state in drawFrame.
-    if (readyAction?.kind !== 'idle' || isHidden() || exitStartedAt !== null || pendingExit
+    if (readyAction?.kind !== 'idle' || (!peerMode && isHidden()) || exitStartedAt !== null || pendingExit
       || characterSwitch || selectedCharacter !== character || restReminder) return;
+    // 对方窗口：远端动作排队等摘完耳机时，补回原帧带的时长/进度。
+    const queued = peerMode ? peerQueuedIdle : null;
+    if (peerMode) peerQueuedIdle = null;
+    const idleKind = queued?.kind ?? readyAction.idleKind;
     if (readyAction.manual) {
       stopCheekPinch(true);
       // resetInput would synchronously render again before startIdle establishes the blocker.
@@ -1601,7 +1635,10 @@ async function startBearScene(
       idleExit = null;
       lastActivityAt = now;
     }
-    startIdle(readyAction.idleKind, now, readyAction.manual);
+    startIdle(idleKind, now, readyAction.manual, queued?.elapsed ?? 0);
+    if (peerMode && queued?.ms !== undefined && activeIdle) {
+      activeIdle.until = now + queued.ms;
+    }
     scheduleIdleTick(now);
     scheduleMotion();
   }
@@ -1754,6 +1791,7 @@ async function startBearScene(
     const now = performance.now();
     lastActivityAt = now;
     if (!force && headphones.cancelAutoPending(now)) {
+      if (peerMode) peerQueuedIdle = null;
       updateSceneLabel();
       scheduleMotion();
     }
@@ -3007,6 +3045,50 @@ async function startBearScene(
     updateSceneLabel();
   }
 
+  function readPeerHeadphones(payload: Record<string, unknown>): { on: boolean; color: AirPodsMaxColor | null } | null {
+    const raw = payload.headphones;
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as { on?: unknown; color?: unknown };
+    if (typeof record.on !== 'boolean') return null;
+    const color = typeof record.color === 'string' && isAirPodsMaxColor(record.color) ? record.color : null;
+    return { on: record.on, color };
+  }
+
+  /**
+   * 对端耳机状态：首帧直接到位（和角色/帽子一样不播过渡）；
+   * 之后变化按本机时钟播戴/摘过渡，和主窗的节奏一致。
+   */
+  function applyPeerHeadphones(nextOn: boolean, color: AirPodsMaxColor | null, first: boolean): void {
+    const colorChanged = headphones.configuredColor !== color;
+    headphones.setConfiguredColor(color);
+    if (first) {
+      headphones.desired = nextOn;
+      headphones.pausedForBlocker = false;
+      headphones.pending = null;
+      headphones.phase = nextOn ? 'wearing' : 'off';
+      headphones.progress = nextOn ? 1 : 0;
+      return;
+    }
+    if (nextOn !== headphones.desired) {
+      if (nextOn && activeIdle && !actionRequiresHeadphonesOff(activeIdle.kind)) {
+        // 和主窗 setHeadphonesEnabled 一致：打开耳机时收起可直接戴着演的动作（喝茶等），马上戴耳机。
+        activeIdle = null;
+        idleExit = null;
+      }
+      headphones.setDesired(nextOn, performance.now(), isHeadphonePutOnBlocked());
+      updateSceneLabel();
+      render();
+      scheduleMotion();
+      return;
+    }
+    if (colorChanged) {
+      // 只换配色：戴着时立即重画（带 selection 的 state 分支不会主动 render）。
+      updateSceneLabel();
+      render();
+      scheduleMotion();
+    }
+  }
+
   function readPeerSelection(payload: Record<string, unknown>): CharacterRef | null {
     const raw = payload.selection;
     if (!raw || typeof raw !== 'object') return null;
@@ -3030,6 +3112,9 @@ async function startBearScene(
     vectorHandoff = null;
     fishingFrameVisible = false;
     characterSwitch = null;
+    peerQueuedIdle = null;
+    peerQueuedExit = false;
+    if (headphones.pending?.kind === 'idle' || headphones.pending?.kind === 'exit') headphones.pending = null;
     if (next) {
       character = next;
       selectedCharacter = next;
@@ -3128,6 +3213,8 @@ async function startBearScene(
     peerIdentified = true;
     if (isKeyboardLayout(layout)) setKeyboardLayout(layout);
     if (nextHat !== hat) hat = nextHat;
+    const peerHeadphones = readPeerHeadphones(payload);
+    if (peerHeadphones) applyPeerHeadphones(peerHeadphones.on, peerHeadphones.color, first);
     const selection = readPeerSelection(payload);
     if (selection) {
       void applyPeerSelection(selection, fallback, first, missedAnim);
@@ -3144,6 +3231,18 @@ async function startBearScene(
   function setPeerEntrance(on: boolean): void {
     if (on) {
       entranceStartedAt = performance.now();
+      // 出场压过还在排队的退场（远端退场中途又进场属于异常帧，保持和主窗一样单一过渡）。
+      if (peerQueuedExit) {
+        peerQueuedExit = false;
+        if (headphones.pending?.kind === 'exit') headphones.pending = null;
+      }
+      // 和主窗一致：出场期间不戴耳机，出场结束后再播戴耳机过渡。
+      // 虚拟用户带耳机加入时会先发 state(on) 再发 entrance，首帧补入场也是同一形态，
+      // 这里把耳机退回 off 并记为「被出场阻塞」，等出场结束 onBlockerFinished 自动戴回。
+      if (headphones.desired || headphones.phase !== 'off' || headphones.pending) {
+        headphones.resetToOff(true);
+        peerQueuedIdle = null;
+      }
     } else {
       // 必须先让 endEntrance 看到非空的 entranceStartedAt，否则它直接 early return，
       // lastActivityAt / 场景标签都不会收尾。
@@ -3151,23 +3250,52 @@ async function startBearScene(
       entranceStartedAt = null;
     }
     fishingFrameVisible = false;
+    updateSceneLabel();
+    scheduleMotion();
+  }
+
+  function startPeerExit(now: number): void {
+    peerQueuedExit = false;
+    exitStartedAt = now;
+    if (headphones.pending?.kind === 'idle') headphones.pending = null;
+    stopCheekPinch(true);
+    resetInput();
+    clearKeyProjections();
+    syncPassThroughHover();
+    updateSceneLabel();
     scheduleMotion();
   }
 
   function setPeerExit(on: boolean): void {
-    exitStartedAt = on ? performance.now() : null;
     if (on) {
+      const now = performance.now();
       exitDuration = actionRegistry.planExit().durationMs;
+      endEntrance(now);
+      wakeFromIdle(true);
+      idleExit = null;
+      peerQueuedIdle = null;
       activeVectorRuntime?.controller.reset();
       vectorIdle = undefined;
-      endEntrance();
-      wakeFromIdle(true);
-      stopCheekPinch(true);
-      resetInput();
-      clearKeyProjections();
-      syncPassThroughHover();
-      updateSceneLabel();
+      // 和主窗一致：戴着耳机退场先摘耳机（1.55s），摘完再播退场动画。
+      // 真实客户端会先发 off 状态；虚拟用户直接发 anim exit，所以在这里本地排队。
+      if (!activeVectorRuntime && headphones.requestTakeOffFor({ kind: 'exit' }, now)) {
+        peerQueuedExit = true;
+        fishingFrameVisible = false;
+        updateSceneLabel();
+        scheduleMotion();
+        return;
+      }
+      startPeerExit(now);
+      return;
     }
+    // 远端取消退场：撤掉排队，若远端仍要求戴着则反向戴回（和主窗取消排队的语义一致）。
+    if (headphones.pending?.kind === 'exit') {
+      headphones.pending = null;
+      if (headphones.desired) headphones.setDesired(true, performance.now(), isHeadphonePutOnBlocked());
+    }
+    peerQueuedExit = false;
+    exitStartedAt = null;
+    updateSceneLabel();
     scheduleMotion();
   }
 
@@ -3176,11 +3304,45 @@ async function startBearScene(
     if (isShortIdle(kind) && !actionRegistry.findMenuAction(kind)) return;
     const now = performance.now();
     if (on) {
-      wakeFromIdle();
-      idleExit = null;
       const manualNow = typeof ms === 'number' && ms > 0;
       const already = typeof elapsed === 'number' && elapsed > 0 ? elapsed : 0;
-      if (activeIdle?.kind !== kind) {
+      const needsOff = actionRequiresHeadphonesOff(kind);
+      // 和主窗 triggerInteraction / triggerMenuInteraction 一致：远端动作到来就收掉出场，
+      // 不让人物顶着「粗现」把动作演在出场动画后面（真实客户端在触发时也会先 endEntrance）。
+      endEntrance(now);
+      // 对方窗口沿用主窗的展示规则：需要摘耳机的动作先摘，摘完再开始。
+      // 虚拟用户会直接发 anim，不先发 off 状态，所以在这里本地排队；
+      // 若远端仍要求戴着（desired=true），动作结束后 onBlockerFinished 会自动戴回。
+      if (needsOff && headphones.phase === 'takingOff' && headphones.pending?.kind === 'idle') {
+        // 上一个远端动作还在等摘耳机：换成新动作，不打断摘耳机过渡。
+        headphones.pending = { kind: 'idle', idleKind: kind, manual: manualNow };
+        peerQueuedIdle = { kind, ms, elapsed };
+        updateSceneLabel();
+        scheduleMotion();
+        return;
+      }
+      // 不需要摘耳机的动作（喝茶等）来了：取消还在排队的摘耳机动作，若远端仍要戴则反向戴回，
+      // 和主窗 triggerInteraction 里的 cancelPendingIdle 一致。
+      if (!needsOff && headphones.pending?.kind === 'idle') {
+        peerQueuedIdle = null;
+        headphones.cancelPendingIdle(now);
+      }
+      // 远端动作到来时收起正在演的动作，但不要像本机输入那样取消摘耳机排队。
+      // 同一种手动动作重复上报只延长时长，不打断重来。
+      const sameKind = activeIdle?.kind === kind;
+      if (!(sameKind && activeIdle?.manual)) {
+        lastActivityAt = now;
+        pendingSleep = false;
+        if (activeIdle !== null) beginIdleExit(now, false, false);
+        idleExit = null;
+      }
+      if (needsOff && headphones.requestTakeOffFor({ kind: 'idle', idleKind: kind, manual: manualNow }, now)) {
+        peerQueuedIdle = { kind, ms, elapsed };
+        updateSceneLabel();
+        scheduleMotion();
+        return;
+      }
+      if (!sameKind) {
         startIdle(kind, now, manualNow, already);
       } else if (manualNow && activeIdle) {
         activeIdle.manual = true;
@@ -3188,7 +3350,19 @@ async function startBearScene(
       }
       scheduleIdleTick(now);
       scheduleMotion();
-    } else if (activeIdle?.kind === kind) {
+      return;
+    }
+    if (peerQueuedIdle?.kind === kind) {
+      // 还没开始就收到 animOff：取消排队，让耳机按当前 desired 收尾（desired=true 时摘完自动戴回）。
+      peerQueuedIdle = null;
+      if (headphones.pending?.kind === 'idle' && headphones.pending.idleKind === kind) {
+        headphones.pending = null;
+      }
+      updateSceneLabel();
+      scheduleMotion();
+      return;
+    }
+    if (activeIdle?.kind === kind) {
       beginIdleExit(now);
       scheduleMotion();
     }
@@ -3259,7 +3433,16 @@ async function startBearScene(
     if (activeIdle?.kind === 'sleep' && !activeIdle.manual) return;
     wakeFromIdle();
     idleExit = null;
-    startIdle('sleep', now, false, Math.max(0, elapsedMs));
+    const already = Math.max(0, elapsedMs);
+    // 和主窗自动趴睡一致：趴睡要摘耳机，戴着时先摘完再睡（真实客户端会先发 off 状态，
+    // 这里通常已经摘完；旧客户端/顺序颠倒时仍按同一展示规则排队）。
+    if (headphones.requestTakeOffFor({ kind: 'idle', idleKind: 'sleep', manual: false }, now)) {
+      peerQueuedIdle = { kind: 'sleep', elapsed: already };
+      updateSceneLabel();
+      scheduleMotion();
+      return;
+    }
+    startIdle('sleep', now, false, already);
     scheduleIdleTick(now);
   }
 

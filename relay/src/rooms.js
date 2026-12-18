@@ -69,6 +69,7 @@ function join(hello, socket, ip = '', region = '') {
     keyboardLayout: hello.keyboardLayout,
     hat: hello.hat || '',
     selection: hello.selection || null,
+    headphones: hello.headphones || null,
     ip,
     region,
     /** 最近一次 state 帧（序列化好的 JSON），给后加入的人回放用。 */
@@ -149,7 +150,7 @@ function noteEvent(member, kind, text) {
 }
 
 /** 给管理员工作台的快照：谁连着、在演什么、最近事件流水（含 ip / region）。 */
-function snapshot(startedAt) {
+function snapshot(startedAt, version) {
   const list = [];
   for (const [name, members] of rooms) {
     list.push({
@@ -161,6 +162,7 @@ function snapshot(startedAt) {
         keyboardLayout: m.keyboardLayout,
         hat: m.hat || '',
         selection: m.selection || null,
+        headphones: m.headphones || null,
         ip: m.ip,
         region: m.region,
         connectedMs: Date.now() - m.connectedAt,
@@ -179,6 +181,7 @@ function snapshot(startedAt) {
       keyboardLayout: m.keyboardLayout,
       hat: m.hat || '',
       selection: m.selection || null,
+      headphones: m.headphones || null,
       ip: m.ip,
       region: m.region,
       connectedMs: Date.now() - m.connectedAt,
@@ -186,6 +189,9 @@ function snapshot(startedAt) {
     }));
   return {
     ok: true,
+    /** 版本号和启动时间跟着快照下发，工作台右上角直接显示，不用再单独问 /health。 */
+    version,
+    startedAt: new Date(startedAt).toISOString(),
     /** 待机动作的中文名。页面不自带这份表，跟着服务端走就不会漂移。 */
     idleText: IDLE_TEXT,
     uptimeMs: Date.now() - startedAt,

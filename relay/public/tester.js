@@ -198,6 +198,8 @@ function paintRoomCount(room) {
   if (people) parts.push(`${people} 真实`);
   if (cards) parts.push(`${cards} 虚拟${live ? `（${live} 在线）` : ''}`);
   room.countEl.textContent = parts.length ? parts.join(' · ') : '空房间';
+  if (room.peopleCountEl) room.peopleCountEl.textContent = people ? String(people) : '';
+  if (room.botsCountEl) room.botsCountEl.textContent = cards ? String(cards) : '';
 }
 
 /** 房间和「在线 · 未加入」都没有时，放回引导。 */
@@ -232,6 +234,8 @@ function createRoom(name, { auto = false } = {}) {
     peopleEl: el.querySelector('.room-block-people'),
     listEl: el.querySelector('.room-block-bots'),
     countEl: el.querySelector('.room-block-count'),
+    peopleCountEl: el.querySelector('.zone-people .zone-count'),
+    botsCountEl: el.querySelector('.zone-bots .zone-count'),
     bots: new Map(),
     people: new Map(),
     auto,
@@ -603,6 +607,8 @@ function createRunner(card, { send, connected, layout }) {
       progress.querySelector('.run-label').textContent = describe(active.frames[index]);
       progress.querySelector('.run-count').textContent =
         done + ' / ' + active.frames.length + (paused ? ' · 已暂停' : '');
+      // 底部进度条只读这个比例，CSS 用 scaleX 填。
+      progress.style.setProperty('--run-progress', String(active.frames.length ? done / active.frames.length : 0));
     }
   }
 

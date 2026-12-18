@@ -133,6 +133,15 @@ pub struct SelectionView {
     pub member_id: String,
 }
 
+/// 耳机状态（陪伴模式同步）：是否戴着 + AirPods Max 配色（空字符串 = 按角色默认）。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HeadphonesView {
+    pub on: bool,
+    #[serde(default)]
+    pub color: String,
+}
+
 /// 对端的可见状态。只包含事件，没有任何界面参数。
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -156,6 +165,8 @@ pub struct PeerView {
     /// 对端的帽子（帽子 ID）。自己戴什么对方就看到什么 —— 帽子是对外形象的一部分。
     /// 白名单在 hat.ts 里，不认识的值前端当没戴，这里不做校验。
     pub hat: Option<String>,
+    /// 对端的耳机状态。旧客户端不带，缺省为 None（前端当没戴）。
+    pub headphones: Option<HeadphonesView>,
     /// 开始播退场的时刻。remove_peer 要按这个扣掉已经播过的那段 ——
     /// 中继点退出会先演满 2.7 秒再断线，peerBye 到时退场早已结束，
     /// 再整轮等一遍就是窗口空停 2.7 秒。不序列化：前端用不上。
@@ -194,6 +205,10 @@ pub struct Hub {
     /// 长待机状态：这段待机开始的时刻。待机是**状态**（空闲多久），
     /// 睡觉只是它目前的呈现方式 —— 所以这里不存动作名。
     my_idle: Mutex<Option<std::time::Instant>>,
+    /// 我自己当前上报给房间的耳机状态。前端耳机状态机随动作摘戴（待机/退场等），
+    /// 不只是设置里的开关，所以由主窗每次变化时调用 `set_companion_headphones` 更新；
+    /// 还没上报过时回退到设置文件里的配饰开关。
+    my_headphones: Mutex<Option<HeadphonesView>>,
 }
 
 impl Hub {
@@ -319,6 +334,7 @@ impl Hub {
         keyboard_layout: Option<String>,
         hat: Option<String>,
         selection: Option<SelectionView>,
+        headphones: Option<HeadphonesView>,
     ) {
         let next = {
             let mut peers = self.peers.lock().unwrap();
@@ -337,6 +353,9 @@ impl Hub {
             }
             if let Some(selection) = selection {
                 current.selection = Some(selection);
+            }
+            if let Some(headphones) = headphones {
+                current.headphones = Some(headphones);
             }
             current.clone()
         };
@@ -507,6 +526,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         joined: Mutex::new(joined),
         my_anim: Mutex::new(None),
         my_idle: Mutex::new(None),
+        my_headphones: Mutex::new(None),
     });
     restart(app);
     Ok(())
@@ -536,6 +556,7 @@ mod tests {
             joined: Mutex::new(false),
             my_anim: Mutex::new(None),
             my_idle: Mutex::new(None),
+            my_headphones: Mutex::new(None),
         }
     }
 

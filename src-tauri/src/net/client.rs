@@ -115,6 +115,7 @@ async fn client_session(
         "keyboardLayout": local_layout(&app),
         "hat": local_hat(&app),
         "selection": local_selection(&app),
+        "headphones": local_headphones(&app),
     });
     let initial = state_frame(&app);
     let _ = tx.send(hello.to_string());
@@ -154,6 +155,7 @@ fn state_frame(app: &AppHandle) -> serde_json::Value {
         "keyboardLayout": local_layout(app),
         "hat": local_hat(app),
         "selection": local_selection(app),
+        "headphones": local_headphones(app),
     });
     // 正在进行的动作（睡觉、喝茶…）一起带上：中继在握手时会把房里已有成员的
     // 最后一帧 state 发给新人，不带这个字段的话新来的人只看到醒着的角色。
@@ -220,6 +222,34 @@ fn local_hat(app: &AppHandle) -> String {
         .unwrap_or_else(|| "none".into())
 }
 
+/// 本机耳机状态。优先用主窗上报的可见状态；还没上报时回退到设置里的配饰开关。
+fn local_headphones(app: &AppHandle) -> serde_json::Value {
+    if let Some(hub) = app.try_state::<Hub>() {
+        if let Some(view) = hub.my_headphones.lock().unwrap().clone() {
+            return serde_json::to_value(view).unwrap_or(serde_json::Value::Null);
+        }
+    }
+    let (on, color) = app
+        .try_state::<crate::desktop::Desktop>()
+        .map(|desktop| desktop.headphones())
+        .unwrap_or((false, String::new()));
+    let color: String = color.chars().take(16).collect();
+    serde_json::to_value(HeadphonesView { on, color }).unwrap_or(serde_json::Value::Null)
+}
+
+fn parse_headphones(value: &serde_json::Value) -> Option<HeadphonesView> {
+    let object = value.as_object()?;
+    let on = object.get("on")?.as_bool()?;
+    let color: String = object
+        .get("color")
+        .and_then(|color| color.as_str())
+        .unwrap_or_default()
+        .chars()
+        .take(16)
+        .collect();
+    Some(HeadphonesView { on, color })
+}
+
 fn local_layout(app: &AppHandle) -> String {
     app.try_state::<crate::desktop::Desktop>()
         .map(|desktop| desktop.keyboard_layout())
@@ -281,6 +311,7 @@ fn handle_incoming(app: &AppHandle, text: &str) {
                 keyboard_layout: value["keyboardLayout"].as_str().unwrap_or("87").to_owned(),
                 hat: value["hat"].as_str().map(str::to_owned),
                 selection: parse_selection(&value["selection"]),
+                headphones: parse_headphones(&value["headphones"]),
                 idle: false,
                 anim: None,
                 exit_at: None,
@@ -295,6 +326,7 @@ fn handle_incoming(app: &AppHandle, text: &str) {
                 value["keyboardLayout"].as_str().map(str::to_owned),
                 value["hat"].as_str().map(str::to_owned),
                 parse_selection(&value["selection"]),
+                parse_headphones(&value["headphones"]),
             );
             // state 里带的是「对端此刻正在演的动作」（睡觉、喝茶…）。中途进房间
             // 的人收不到当初那条 peerAnim，只能从这里补 —— 否则看到的角色是醒的。
@@ -367,5 +399,28 @@ fn handle_incoming(app: &AppHandle, text: &str) {
         }
         "peerBye" => hub.remove_peer(app, &id),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_headphones_frame_and_rejects_invalid() {
+        let value = json!({ "on": true, "color": "blue" });
+        assert_eq!(
+            parse_headphones(&value),
+            Some(HeadphonesView { on: true, color: "blue".into() })
+        );
+        assert_eq!(
+            parse_headphones(&json!({ "on": false })),
+            Some(HeadphonesView { on: false, color: String::new() })
+        );
+        assert_eq!(parse_headphones(&json!(null)), None);
+        assert_eq!(parse_headphones(&json!({ "color": "blue" })), None);
+        let long = "x".repeat(40);
+        let parsed = parse_headphones(&json!({ "on": true, "color": long })).unwrap();
+        assert_eq!(parsed.color.chars().count(), 16);
     }
 }

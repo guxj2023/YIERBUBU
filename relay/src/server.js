@@ -20,6 +20,7 @@ const { IP2Region } = require('ip2region/node');
 const { attach } = require('./hub');
 const { memberCount, onlineCount, rooms, snapshot } = require('./rooms');
 const { rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
+const { createReleaseProbe } = require('./release');
 const { version: packageVersion } = require('../package.json');
 
 const port = Number(process.env.PORT || 3000);
@@ -83,6 +84,7 @@ function clientIp(req) {
 const UPDATER_DIR = path.resolve(process.env.UPDATER_DIR || path.join(__dirname, '..', 'updater'));
 const UPDATER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UPDATER_GITHUB_REPO = process.env.UPDATER_GITHUB_REPO || 'guxj2023/YIERBUBU';
+const releaseProbe = createReleaseProbe({ repo: UPDATER_GITHUB_REPO });
 
 function updaterFilePath(name) {
   if (!UPDATER_NAME.test(name)) return null;
@@ -229,7 +231,7 @@ async function proxyUpdaterFile(req, res, name) {
 
 function pushSnapshot() {
   if (!watchers.size) return;
-  const frame = JSON.stringify({ t: 'snapshot', data: snapshot(startedAt) });
+  const frame = JSON.stringify({ t: 'snapshot', data: snapshot(startedAt, version) });
   for (const socket of watchers) {
     if (socket.readyState === socket.OPEN) socket.send(frame);
   }
@@ -252,7 +254,26 @@ const server = http.createServer((req, res) => {
   }
   if (url === '/status') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-    res.end(JSON.stringify(snapshot(startedAt)));
+    res.end(JSON.stringify(snapshot(startedAt, version)));
+    return;
+  }
+  if (url === '/release') {
+    // 最新客户端发布：给工作台右上角「客户端版本」和脚本确认发版结果用。
+    releaseProbe.get().then(({ release, checkedAt, stale, error }) => {
+      sendJson(res, 200, {
+        ok: true,
+        version: release?.version ?? null,
+        pubDate: release?.pubDate || null,
+        minSupportedVersion: release?.minSupportedVersion || null,
+        notes: release?.notes || '',
+        platforms: release?.platforms ?? [],
+        checkedAt,
+        stale,
+        ...(error ? { error } : {}),
+      });
+    }).catch((err) => {
+      sendJson(res, 502, { ok: false, error: err?.message || 'release probe failed' });
+    });
     return;
   }
   if (url.startsWith('/updater/')) {
@@ -321,6 +342,7 @@ wss.on('connection', (socket, req) => {
     onFrames: (s) => frameWatchers.add(s),
     frameWatchers,
     startedAt,
+    version,
     clientIp: socket.clientIp,
     clientRegion: socket.clientRegion,
   });
