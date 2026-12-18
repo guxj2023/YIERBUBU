@@ -20,8 +20,10 @@ const { IP2Region } = require('ip2region/node');
 const { attach } = require('./hub');
 const { memberCount, onlineCount, rooms, snapshot } = require('./rooms');
 const { rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
+const { version: packageVersion } = require('../package.json');
 
 const port = Number(process.env.PORT || 3000);
+const version = process.env.RELAY_VERSION || packageVersion;
 const startedAt = Date.now();
 const MAX_FRAME = 8 * 1024;
 const HEARTBEAT_MS = 35 * 1000; // 代理链路会悄悄断，靠心跳把死连接清掉
@@ -237,8 +239,15 @@ const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
   if (url === '/health') {
     // 平台健康检查要求根路径返回 HTML，所以 / 给页面，/health 给机器读。
-    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ ok: true, rooms: rooms.size, online: onlineCount(), members: memberCount() }));
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({
+      ok: true,
+      version,
+      startedAt: new Date(startedAt).toISOString(),
+      rooms: rooms.size,
+      online: onlineCount(),
+      members: memberCount(),
+    }));
     return;
   }
   if (url === '/status') {

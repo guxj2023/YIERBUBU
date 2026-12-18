@@ -80,7 +80,7 @@ npm start            # 默认 3000，可用 PORT 改
 | 路径 | 用途 |
 |---|---|
 | `/` | 工作台页面 |
-| `/health` | `{ok, rooms, online, members}`，给健康检查（`online` 含没进房间的） |
+| `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
 | `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用） |
 | `/updater/latest.json` | 桌面端自动更新清单（Tauri updater）：实时回源 GitHub 最新 Release；仓库还没发过 Release 时返回 `204`（客户端视为暂无更新） |
 | `/updater/<文件名>.bin` | 自动更新安装包与 `.sig` 的对外别名；`GET`/`HEAD` 公开下载，本地无缓存时回源 GitHub 并落盘缓存 |
