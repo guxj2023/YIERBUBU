@@ -1,4 +1,5 @@
 import { scene } from './bearScene';
+import { SCENE_TOP_PAD, sceneViewHeight } from './sceneView';
 import { smoothStep } from './drawUtils';
 
 export const restReminderButtonDelayMs = 3_000;
@@ -107,9 +108,9 @@ function paintBubble(
 export function positionRestReminderButton(button: HTMLButtonElement): void {
   const { x, y, width, height } = buttonBounds;
   button.style.left = `${x / scene.width * 100}%`;
-  button.style.top = `${y / scene.height * 100}%`;
+  button.style.top = `${(y + SCENE_TOP_PAD) / sceneViewHeight * 100}%`;
   button.style.width = `${width / scene.width * 100}%`;
-  button.style.height = `${height / scene.height * 100}%`;
+  button.style.height = `${height / sceneViewHeight * 100}%`;
 }
 
 export function drawRestReminderTitle(

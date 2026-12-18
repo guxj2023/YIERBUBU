@@ -284,6 +284,11 @@ impl CallbackState {
             self.reset_mouse();
             return;
         }
+        // 精确操作：发给中继，它会同时转给对方桌宠和状态页。口径和统计一致。
+        // 鼠标键的按下/松开在 PetAction::emit 里统一上报，这里只补滚轮。
+        if event_type == CGEventType::ScrollWheel {
+            crate::net::note_mouse_scroll(&self.app);
+        }
         match event_type {
             CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
                 self.handle_key(event_type, event);
@@ -292,13 +297,15 @@ impl CallbackState {
             | CGEventType::LeftMouseDragged
             | CGEventType::RightMouseDragged
             | CGEventType::OtherMouseDragged => {
-                let (dx, dy) = self.mouse_delta.get();
-                self.mouse_delta.set((
-                    dx + CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaX)
-                        as f64,
-                    dy + CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaY)
-                        as f64,
-                ));
+                let dx = CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaX)
+                    as f64;
+                let dy = CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaY)
+                    as f64;
+                if dx != 0.0 || dy != 0.0 {
+                    crate::net::note_mouse_move(&self.app, dx, dy);
+                }
+                let (old_dx, old_dy) = self.mouse_delta.get();
+                self.mouse_delta.set((old_dx + dx, old_dy + dy));
                 let now = Instant::now();
                 if self
                     .last_mouse
@@ -310,6 +317,7 @@ impl CallbackState {
             }
             CGEventType::ScrollWheel => {
                 self.flush_mouse(Instant::now());
+                PetAction::Scroll.emit(&self.app);
             }
             CGEventType::LeftMouseDown
             | CGEventType::RightMouseDown

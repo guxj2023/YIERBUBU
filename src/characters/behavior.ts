@@ -356,6 +356,11 @@ export class BehaviorController {
     return this.timelineState?.action.id ?? null;
   }
 
+  /** 当前正在播放的时间线动作（含调用方传入的 loop 覆盖），供对外同步使用。 */
+  get activeTimelineAction(): ActionRegistration | null {
+    return this.timelineState?.action ?? null;
+  }
+
   get isPointerActive(): boolean {
     return this.pointerState !== null && !this.pointerState.releasingFrom;
   }

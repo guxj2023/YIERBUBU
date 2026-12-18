@@ -12,7 +12,7 @@ import {
   scene, typingHover,
   type Character, type HeadRubMotion, type PawMotion,
 } from './bearScene';
-import { isTimelineBehavior } from './characters/behavior';
+import { isTimelineBehavior, timelineDurationMs } from './characters/behavior';
 import { ActionRegistry, type IdleActionBinding } from './characters/actions';
 import { ActivationCoordinator } from './characters/activation';
 import { createBuiltinPackRuntime } from './characters/builtin/runtime';
@@ -23,6 +23,8 @@ import { createVectorPackRuntime, type VectorPackRuntime } from './characters/ve
 import { fishingFrameMs } from './fishing';
 import { fishingEnterMs, fishingHandoff } from './fishingChairMotion';
 import { mix, smoothStep } from './drawUtils';
+import { drawHat, hatEdgeY, hatMatrix, isHat, type HatId } from './hat';
+import { sendAnim, sendIdle, sendTouch, onPeerTouch, type AnimPayload, type TouchPayload } from './touchRelay';
 import {
   bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
   isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
@@ -51,7 +53,8 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 import {
-  BUILTIN_AIRPODS_MAX_ID, accessoryStorageKey, isAirPodsMaxColor, type AirPodsMaxColor, type SavedAccessoryState,
+  BUILTIN_AIRPODS_MAX_ID, BUILTIN_HAT_ID, accessoryStorageKey, isAirPodsMaxColor,
+  type AirPodsMaxColor, type SavedAccessoryState,
 } from './accessories';
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 
@@ -85,16 +88,29 @@ const fishingEntryOffsetMs = 62;
 const passThroughHoverOpacity = 50;
 const passThroughHoverRecheckMs = 100;
 const restReminderAnnouncement = '休息时间到';
+/** 手动触发长动作的时长（和旧陪伴模式对齐：入场 + 拍数 + 退场）。 */
+const manualIdleMs: Partial<Record<IdleKind, number>> = {
+  fishing: 1_740 + 20 * 90 * 2,
+  phone: 1_650 + 2_500,
+  sleep: 2_300 + 2_500,
+};
+  const touchTtlMs = 400;
+  const menuTouchMs = 1_800;
 
 type PetAction =
   | { kind: 'key' | 'backgroundKey'; code: string; down: boolean }
   | { kind: 'mouse'; dx: number; dy: number }
   | { kind: 'mouseButton'; button: MouseButton; down: boolean }
+  | { kind: 'scroll' }
   | { kind: 'activity' }
   | { kind: 'reset' };
 
 const petWindow = tauri?.window.getCurrentWindow();
 if (petWindow) document.documentElement.classList.add('desktop-pet');
+/** 对方窗口：同一个 index.html?peer=1，同一套引擎，只接远程帧、不挂本机输入。 */
+const windowLabel = petWindow?.label ?? '';
+const peerId = windowLabel.startsWith('peer-') ? windowLabel.slice(5) : null;
+const peerMode = new URLSearchParams(location.search).has('peer') || peerId !== null;
 
 interface KeyMotion {
   key: KeyPlacement;
@@ -282,6 +298,19 @@ function approach(value: number, target: number, blend: number, tolerance: numbe
   return Math.abs(next - target) < tolerance ? target : next;
 }
 
+/** 当前生效的帽子：内置帽子已接入配饰表（builtin:hat），没有记录时回退到旧 preferences.hat。 */
+function resolveHatPreference(
+  prefs: Pick<PetPreferences, 'hat' | 'accessories'>,
+  states: Record<string, SavedAccessoryState>,
+): HatId {
+  const saved = states[accessoryStorageKey('builtin', '', BUILTIN_HAT_ID)];
+  if (saved) {
+    if (!saved.enabled) return 'none';
+    return isHat(saved.variant) && saved.variant !== 'none' ? saved.variant : 'huangdi';
+  }
+  return isHat(prefs.hat) ? prefs.hat : 'none';
+}
+
 async function startBearScene(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
@@ -297,6 +326,29 @@ async function startBearScene(
   const restButton = document.querySelector<HTMLButtonElement>('#rest-reminder-acknowledge')!;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   positionRestReminderButton(restButton);
+  let peerReady = false;
+  const peerQueue: Array<() => void> = [];
+  const runPeer = (task: () => void): void => {
+    if (peerReady) task();
+    else peerQueue.push(task);
+  };
+  if (peerMode) {
+    // 真实角色/配列/帽子要等第一条 state 帧，先别露出默认角色。
+    canvas.style.visibility = 'hidden';
+  }
+  const peerApi = {
+    onPrefs: (payload: PetPreferences) => runPeer(() => applyPeerPrefs(payload)),
+    onState: (payload: Record<string, unknown>) => runPeer(() => applyPeerState(payload)),
+    onAnim: (payload: AnimPayload) => runPeer(() => applyPeerAnim(payload)),
+    onIdle: (payload: { elapsedMs?: number | null }) => runPeer(() => applyPeerIdleState(payload?.elapsedMs ?? null)),
+    onTouch: (payload: TouchPayload) => {
+      if (payload?.target !== 'self') return;
+      runPeer(() => setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', Number(payload.x) || 0, Number(payload.y) || 0, Boolean(payload.on)));
+    },
+    onOp: (payload: { op?: string }) => runPeer(() => applyPeerOp(String(payload?.op ?? ''))),
+    playTouchFromMenu: (kind: string) => runPeer(() => playTouchFromMenu(kind === 'pinch' ? 'pinch' : 'rub')),
+  };
+  if (peerMode) (window as unknown as { __peer?: unknown }).__peer = peerApi;
   const canvasProjections: CanvasKeyProjection[] = [];
   let inputEnabled = true;
   let lowPowerMode = false;
@@ -326,6 +378,12 @@ async function startBearScene(
   const initialLayout: KeyboardLayout = layoutControl && isKeyboardLayout(layoutControl.value)
     ? layoutControl.value : defaultKeyboardLayout;
   const mouse = { ...mouseHomeFor(initialLayout) };
+  // 对方窗口：收到一条「移动鼠标」op 时从 mouseFrom 匀速滑到 mouseGoal（一条 op 的时长），
+  // 否则 20 步/秒的 op 会让鼠标在键盘上跳着走。主窗直接落位。
+  const mouseGoal = { ...mouse };
+  const mouseFrom = { ...mouse };
+  let mouseGliding = 0;
+  let mouseGlideProgress = 1;
   const workstation = {
     pressDepths: depths,
     mouse,
@@ -334,6 +392,8 @@ async function startBearScene(
     keyboardLayout: initialLayout,
   };
   let character = syncCharacter();
+  /** 头顶的帽子。内置角色专属，外部角色包不戴帽。 */
+  let hat: HatId = 'none';
   const runtimeHost = new CharacterRuntimeHost(createBuiltinPackRuntime(), legacyCharacterToRef(character).memberId);
   const actionRegistry = new ActionRegistry(runtimeHost.runtime, runtimeHost.memberId);
   let activeVectorRuntime: VectorPackRuntime | null = null;
@@ -342,6 +402,8 @@ async function startBearScene(
   let exitDuration = 0;
   let vectorHandoff: { from: string; startedAt: number; duration: number } | null = null;
   let vectorIdle: IdleActionBinding | undefined;
+  /** 已经同步给对端的向量动作 id（主窗用；peer 端为 null）。 */
+  let syncedVectorActionId: string | null = null;
   let startupSelection: CharacterRef | null = null;
   let startupSelectionVersion = 0;
 
@@ -386,6 +448,7 @@ async function startBearScene(
     runtimeHost.selectMember(memberId);
     actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
     activeVectorRuntime?.controller.reset();
+    syncVectorAction();
   }
 
   function applySceneOpacity(): void {
@@ -461,12 +524,13 @@ async function startBearScene(
       }
       character = settings.preferences.character;
       syncActiveMember(legacyCharacterToRef(character).memberId);
-      if (settings.characterSelection) {
+      if (!peerMode && settings.characterSelection) {
         startupSelection = settings.characterSelection;
         startupSelectionVersion = settings.selectionVersion ?? 1;
       }
       projectionEnabled = settings.preferences.keyProjection;
       accessoryStates = { ...(settings.preferences.accessories ?? {}) };
+      hat = resolveHatPreference(settings.preferences, accessoryStates);
       const savedHp = accessoryStates[accessoryStorageKey('builtin', '', BUILTIN_AIRPODS_MAX_ID)];
       startupHeadphones = savedHp ? Boolean(savedHp.enabled) : Boolean(settings.preferences.headphones);
       startupHeadphoneColor = savedHp && isAirPodsMaxColor(savedHp.variant) ? savedHp.variant : null;
@@ -515,12 +579,13 @@ async function startBearScene(
   }
 
   const restoreExternal = startupSelection && startupSelection.packId !== BUILTIN_PACK_ID;
-  let entranceStartedAt: number | null = isHidden() || restoreExternal || !actionRegistry.planEntrance().animate
+  let entranceStartedAt: number | null = isHidden() || peerMode || restoreExternal || !actionRegistry.planEntrance().animate
     ? null : performance.now();
   headphones.initFromPreference(
-    startupHeadphones,
+    // 陪伴模式的对方窗口只镜像对端的角色/帽子/动作，耳机是本机偏好，不在对方窗口上单独播放。
+    !peerMode && startupHeadphones,
     performance.now(),
-    entranceStartedAt !== null || Boolean(restoreExternal) || isHidden(),
+    peerMode || entranceStartedAt !== null || Boolean(restoreExternal) || isHidden(),
     startupHeadphoneColor,
   );
   const inputs = new Map<string, KeyMotion>();
@@ -562,7 +627,10 @@ async function startBearScene(
   let lastKeyPressAt = -Infinity;
   let sweat: { startedAt: number; lastPressAt: number } | null = null;
   let lastActivityAt = performance.now();
-  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean } | null = null;
+  let activeIdle: { kind: IdleKind; startedAt: number; manual?: boolean; until?: number } | null = null;
+  let peerIdentified = false;
+  let remoteRub: { x: number; y: number; expires: number } | null = null;
+  let remotePinch: { x: number; y: number; expires: number } | null = null;
   let idleExit: IdleExit | null = null;
   let pendingSleep = false;
   let lastLongIdle: LongIdleKind | null = null;
@@ -582,6 +650,7 @@ async function startBearScene(
   }
 
   function armRestTimer(at: number): void {
+    if (peerMode) return;
     clearRestTimer();
     if (!Number.isFinite(at) || isHidden() || exitStartedAt !== null) return;
     const delay = Math.min(2_147_483_647, Math.max(1, Math.ceil(at - performance.now())));
@@ -607,6 +676,7 @@ async function startBearScene(
   function dismissRestReminder(now: number, stretch: boolean): void {
     if (restReminder?.phase === 'vector') {
       activeVectorRuntime?.controller.stopTimeline();
+      syncVectorAction();
       finishRestReminder(now);
       lastActivityAt = now;
       vectorIdle = undefined;
@@ -623,7 +693,7 @@ async function startBearScene(
   }
 
   function advanceRestReminder(now: number): boolean {
-    if (isHidden() || exitStartedAt !== null || entranceStartedAt !== null) return false;
+    if (peerMode || isHidden() || exitStartedAt !== null || entranceStartedAt !== null) return false;
     if (activeVectorRuntime) {
       if (restReminder?.phase === 'vector') {
         if (restReminder.respondBy === null && now >= restReminder.startedAt + restReminderButtonDelayMs) {
@@ -637,6 +707,7 @@ async function startBearScene(
         restDueAt = Infinity;
         restReminder = { phase: 'vector', startedAt: now, respondBy: null };
         activeVectorRuntime.controller.stopTimeline();
+        syncVectorAction();
         startVectorAction(actionRegistry.restReminderStartAction(), now);
         armRestTimer(now + restReminderButtonDelayMs);
         scheduleIdleTick(now);
@@ -820,11 +891,43 @@ async function startBearScene(
     return Math.max(lastActivityAt + shortIdleDelayMs, lastShortIdleEndedAt + shortIdleCooldownMs);
   }
 
+  /** 时间线动作能给出的固定时长；循环动作不带 ms（对端一直演到收到 off）。 */
+  function vectorActionSyncMs(action: ActionRegistration): number | undefined {
+    const behavior = action.behavior;
+    if (!isTimelineBehavior(behavior) || behavior.loop) return undefined;
+    const duration = timelineDurationMs(behavior);
+    return duration > 0 && duration <= 60_000 ? Math.round(duration) : undefined;
+  }
+
+  /**
+   * 把向量控制器当前的时间线动作同步给对端。
+   *
+   * 外部角色包的动作 id 直接作为 anim 帧的 kind 透传（中继只校验安全标识符）；
+   * 内置角色没有 activeVectorRuntime，这里永远走不到，不会和内置 anim 重复发送。
+   * 由控制器状态反推当前动作：自然播完、被替换、被取消（reset/stopTimeline）后
+   * 都能在这里补发 off。
+   */
+  function syncVectorAction(): void {
+    if (peerMode) return;
+    const active = activeVectorRuntime?.controller.activeTimelineAction ?? null;
+    const current = active?.id ?? null;
+    if (current === syncedVectorActionId) return;
+    if (syncedVectorActionId !== null) sendAnim(syncedVectorActionId, false);
+    syncedVectorActionId = current;
+    if (active === null) return;
+    sendAnim(active.id, true, vectorActionSyncMs(active));
+  }
+
   function startVectorAction(action: ActionRegistration | undefined, now: number): void {
-    if (action && activeVectorRuntime?.controller.startTimeline(action, now)) scheduleMotion();
+    if (action && activeVectorRuntime?.controller.startTimeline(action, now)) {
+      syncVectorAction();
+      scheduleMotion();
+    }
   }
 
   function updateVectorActions(now: number): void {
+    // 对端窗口只演远端帧发来的动作，不自己挑待机/随机动作（否则和主窗各演各的）。
+    if (peerMode) return;
     if (!activeVectorRuntime) return;
     const controller = activeVectorRuntime.controller;
     if (restReminder || vectorPointerGesture || controller.isPointerActive || inputs.size || hasHeldMouseButton()) return;
@@ -846,6 +949,8 @@ async function startBearScene(
   function nextIdleWaitMs(now: number): number {
     if (activeVectorRuntime) {
       const blink = activeVectorRuntime.nextBlinkDelay(runtimeHost.memberId, now);
+      // 对端窗口不自己挑动作，只按眨眼节拍重绘。
+      if (peerMode) return blink;
       if (restReminder) return Math.min(blink, reducedMotion.matches ? Infinity : restReminderTitleFrameMs);
       if (vectorPointerGesture || inputs.size || hasHeldMouseButton()) return blink;
       const elapsed = now - lastActivityAt;
@@ -858,8 +963,19 @@ async function startBearScene(
     return Math.min(longIdleAt, shortIdleAt) - now;
   }
 
-  function startIdle(kind: IdleKind, now: number, manual = false): void {
-    activeIdle = manual ? { kind, startedAt: now, manual: true } : { kind, startedAt: now };
+  function startIdle(kind: IdleKind, now: number, manual = false, alreadyElapsed = 0): void {
+    const manualMs = manual
+      ? manualIdleMs[kind] ?? (isShortIdle(kind) ? shortIdleActions[kind].durationMs : undefined)
+      : undefined;
+    const startedAt = now - alreadyElapsed;
+    const until = manualMs !== undefined ? startedAt + manualMs : undefined;
+    activeIdle = manual
+      ? { kind, startedAt, manual: true, ...(until !== undefined ? { until } : {}) }
+      : { kind, startedAt };
+    if (!peerMode) {
+      if (!manual && kind === 'sleep') sendIdle(0);
+      else sendAnim(kind, true, manualMs);
+    }
     if ((kind === 'fishing' || kind === 'phone') && restPreferences.enabled && restPreferences.condition === 'noFishing') {
       restartRestTimer(now);
     }
@@ -872,6 +988,11 @@ async function startBearScene(
 
   function beginIdleExit(now: number, queueSleep = false, keepManual = true): void {
     if (!activeIdle) return;
+    const exiting = activeIdle;
+    if (!peerMode) {
+      if (!exiting.manual && exiting.kind === 'sleep') sendIdle(null);
+      else sendAnim(exiting.kind, false);
+    }
     const elapsedMs = now - activeIdle.startedAt;
     const manual = keepManual && Boolean(activeIdle.manual);
     if (isShortIdle(activeIdle.kind)) lastShortIdleEndedAt = now;
@@ -899,7 +1020,15 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
+    // 对方窗口不能自己挑动作演（否则对端明明在敲键，我这边却自顾自喝茶），
+    // 但**对端推来的**那段待机要按帧推进到自然结束 —— 它没有主窗的待机定时器，
+    // 不排这一下，补妆/喝茶就只演一格，然后一直定格。
+    // 这里**不能**看 document.hidden。实测：release 包用 open 启动、窗口
+    // 明明在屏幕上（CGWindow onscreen=1），peer 窗口的 document.hidden
+    // 却是 true、visibilityState 永远是 'hidden' —— 透明 + 置顶 + 无边框的
+    // WKWebView 被系统判成不可见。信了它，定时器一次都不会排，补妆就卡死。
+    // 真正的功耗门是「有没有动作在演」：空闲时不排定时器，CPU 为 0。
+    if ((!peerMode && isHidden()) || entranceStartedAt !== null || exitStartedAt !== null) return;
 
     if (activeVectorRuntime) {
       // While a timeline is playing drawFrame evaluates new deadlines itself.
@@ -907,7 +1036,7 @@ async function startBearScene(
       return;
     }
     if (!activeIdle) {
-      if (pendingSleep || idleExit) return;
+      if (peerMode || pendingSleep || idleExit) return;
       armIdleTimer(now, nextIdleWaitMs(now));
       return;
     }
@@ -943,7 +1072,13 @@ async function startBearScene(
       return;
     }
 
-    const deepSleepRemaining = activeIdle.kind !== 'sleep' ? lastActivityAt + deepSleepIdleMs - now : Infinity;
+    if (activeIdle.until !== undefined && now >= activeIdle.until) {
+      beginIdleExit(now);
+      scheduleMotion();
+      return;
+    }
+    const deepSleepRemaining = activeIdle.kind !== 'sleep' && !activeIdle.manual
+      ? lastActivityAt + deepSleepIdleMs - now : Infinity;
     if (deepSleepRemaining <= 0) {
       beginIdleExit(now, true);
       scheduleMotion();
@@ -953,12 +1088,28 @@ async function startBearScene(
     const elapsed = now - activeIdle.startedAt;
     const enterMs = idleEnterDuration(activeIdle.kind);
     if (elapsed < enterMs) scheduleMotion();
-    const wait = elapsed < enterMs
+    let wait = elapsed < enterMs
       ? enterMs - elapsed
       : activeIdle.kind === 'fishing'
         ? fishingFrameMs - (elapsed - fishingCycleStartMs + fishingEntryOffsetMs) % fishingFrameMs
         : interval;
+    if (activeIdle.until !== undefined) wait = Math.min(wait, Math.max(0, activeIdle.until - now));
     armIdleTimer(now, Math.min(wait, deepSleepRemaining));
+  }
+
+  /**
+   * 场景 → 画布像素：按宽度等比缩放，垂直方向在顶部多留 SCENE_TOP_PAD（帽子顶）。
+   * 场景坐标 600×500 不动，所有绘制代码照旧。
+   */
+  function setSceneTransform(context: CanvasRenderingContext2D): void {
+    const scale = context.canvas.width / scene.width;
+    context.setTransform(scale, 0, 0, scale, 0, context.canvas.height - scale * scene.height);
+  }
+
+  /** 场景坐标 → 画布像素坐标（命中测试用，含顶部留白）。 */
+  function sceneToCanvas(point: MousePosition): MousePosition {
+    const scale = canvas.width / scene.width;
+    return { x: point.x * scale, y: point.y * scale + canvas.height - scale * scene.height };
   }
 
   function render(): void {
@@ -969,7 +1120,7 @@ async function startBearScene(
     if (frameBuffer) {
       if (canvasProjections.length) {
         ctx.save();
-        ctx.setTransform(canvas.width / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
+        setSceneTransform(ctx);
         drawCanvasKeyProjections(ctx, canvasProjections, performance.now());
         ctx.restore();
       }
@@ -1017,12 +1168,56 @@ async function startBearScene(
     }
   }
 
+  /** 帽子在画面里露出多少（0~1）。用来判断这一帧要不要画。 */
+  function visibleHatRatio(anchor: DOMMatrix, which: HatId): number {
+    const top = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'top'))).y;
+    const bottom = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'bottom'))).y;
+    const height = bottom - top;
+    if (height <= 0 || !Number.isFinite(height)) return 1;
+    const visible = Math.min(bottom, canvas.height) - Math.max(top, 0);
+    return Math.max(0, visible) / height;
+  }
+
+  /** 当前帧头部区域对应的帽子变换（头部局部 → 画布像素）。 */
+  let hatAnchor: DOMMatrix | null = null;
+  /** 帽子的连续 yaw：-1 朝左 3/4、0 正面、+1 朝右 3/4。 */
+  let hatYaw = -1;
+
+  function captureHatAnchor(): void {
+    if (hat === 'none' || activeVectorRuntime) return;
+    const head = hitRegions.find((region) => region.id === 'head');
+    if (!head) return;
+    const space = head.hatSpace ?? head;
+    hatAnchor = hatMatrix(space.transform, space.path);
+  }
+
   function drawFrame(): void {
+    hatAnchor = null;
+    hatYaw = -1;
+    try {
+      drawFrameBody();
+    } finally {
+      const anchor = hatAnchor as DOMMatrix | null;
+      const shown = anchor ? visibleHatRatio(anchor, hat) : 0;
+      if (anchor && hat !== 'none' && shown >= 0.5) {
+        ctx.save();
+        // hatAnchor 已经是「头部局部 → 画布像素」的完整矩阵，必须从单位矩阵起步。
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        drawHat(ctx, anchor, hat, hatYaw);
+        ctx.restore();
+      }
+    }
+    // 时间线动作在这一帧里自然播完时，在这里补发 off（主窗才会发帧）。
+    syncVectorAction();
+  }
+
+  function drawFrameBody(): void {
     const now = performance.now();
     holdUntil = 0;
     if (frameBuffer) ctx.reset?.();
-    ctx.setTransform(canvas.width / scene.width, 0, 0, canvas.height / scene.height, 0, 0);
-    ctx.clearRect(0, 0, scene.width, scene.height);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    setSceneTransform(ctx);
 
     const memberAccessories = (memberId: string): Readonly<Record<string, SavedAccessoryState>> | null => {
       if (!activeVectorRuntime) return null;
@@ -1053,6 +1248,7 @@ async function startBearScene(
         ? overrides.transition.fromMemberId : runtimeHost.memberId),
       partnerAccessories: overrides.transition?.kind === 'handoff'
         ? memberAccessories(overrides.transition.toMemberId) : null,
+      hat,
       ...overrides,
     });
 
@@ -1124,7 +1320,7 @@ async function startBearScene(
       fishing = fishingMotionAt(now);
       deskIdle = currentDeskIdleAt(now);
     }
-    if (!headphones.isTransitioning() && !fishing && !deskIdle && !activeIdle
+    if (!headphones.isTransitioning() && !peerMode && !fishing && !deskIdle && !activeIdle
       && pendingSleep && !characterSwitch && !isHidden()) {
       if (requestStartIdle('sleep', now, false)) {
         deskIdle = currentDeskIdleAt(now);
@@ -1141,6 +1337,8 @@ async function startBearScene(
     if (headphones.isTransitioning()) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame());
+      // 戴/摘耳机过渡帧也是真实的头部命中区，帽子继续跟着头走，避免过渡期间帽子消失。
+      captureHatAnchor();
       return;
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
@@ -1162,11 +1360,13 @@ async function startBearScene(
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, cheekPinch }));
+      captureHatAnchor();
       return;
     }
     fishingFrameVisible = amount >= fishingHandoff;
     if (deskIdle?.kind === 'makeup') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle }));
+      captureHatAnchor();
       return;
     }
     if (deskIdle?.kind === 'cheekRub') {
@@ -1177,6 +1377,7 @@ async function startBearScene(
       const offset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
         : exit ? restReminderSceneOffset * (1 - smoothStep(exit.elapsed / exit.duration)) : 0;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, sceneOffsetY: offset }));
+      captureHatAnchor();
       if (reminder?.phase === 'rubbing' && activeIdle) {
         drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
         if (reminder.respondBy !== null) {
@@ -1191,11 +1392,18 @@ async function startBearScene(
     if (deskIdle?.kind === 'stretch') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, sweat: sweatMotion, deskIdle }));
       if (!deskIdle.pose.artwork) drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      captureHatAnchor();
       return;
     }
     if (!fishing || amount === 0) {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, cleanFrame: true }));
       drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      captureHatAnchor();
+      // 打字转头是连续的：turn 0 = 朝左 3/4，0.5 = 正面，1 = 朝右 3/4。
+      const faceTurn = deskIdle || headRub.amount > 0
+        ? 0
+        : Math.max(0, Math.min(1, typingGaze.x / 20));
+      hatYaw = 2 * faceTurn - 1;
       return;
     }
 
@@ -1203,8 +1411,16 @@ async function startBearScene(
       sweat: sweatMotion,
       fishing: { amount, elapsedMs: fishing.elapsedMs, exiting: idleExit?.kind === 'fishing' },
     }));
+    captureHatAnchor();
     if (!fishingFrameVisible) {
       drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      const faceTurn = headRub.amount > 0 ? 0 : Math.max(0, Math.min(1, typingGaze.x / 20));
+      hatYaw = 2 * faceTurn - 1;
+    } else {
+      // 摸鱼原画是正脸朝观众（只把脑袋顺时针歪了约 7°），帽子必须用正面 yaw=0，
+      // 否则 3/4 朝左的帽檐会和正脸打架：前旒偏左、右侧露出后旒，看着像帽子扭向一边。
+      // 歪头角度由 fishingHatSpace 的旋转负责，这里只管朝向。
+      hatYaw = 0;
     }
   }
 
@@ -1232,6 +1448,7 @@ async function startBearScene(
   // 出场动画只在这里结束：播完、切换角色或窗口隐藏时。
   function endEntrance(now = performance.now()): void {
     if (entranceStartedAt === null) return;
+    if (!peerMode) sendAnim('entrance', false);
     entranceStartedAt = null;
     lastActivityAt = now;
     updateSceneLabel();
@@ -1299,6 +1516,7 @@ async function startBearScene(
   function beginExitAnimation(now: number): void {
     pendingExit = false;
     exitStartedAt = now;
+    sendAnim('exit', true);
     windowVisible = true;
     syncPassThroughHover();
     updateSceneLabel();
@@ -1321,6 +1539,11 @@ async function startBearScene(
 
   function applyAccessoryPreferences(prefs: PetPreferences): void {
     accessoryStates = { ...(prefs.accessories ?? {}) };
+    // 对方窗口不播放本机耳机偏好（见 initFromPreference）；帽子由对端 state 的 hat 字段驱动。
+    if (peerMode) return;
+    const nextHat = resolveHatPreference(prefs, accessoryStates);
+    const hatChanged = nextHat !== hat;
+    if (hatChanged) hat = nextHat;
     const savedHp = accessoryStates[accessoryStorageKey('builtin', '', BUILTIN_AIRPODS_MAX_ID)];
     const hpEnabled = savedHp ? Boolean(savedHp.enabled) : Boolean(prefs.headphones);
     const hpColor = savedHp && isAirPodsMaxColor(savedHp.variant) ? savedHp.variant : null;
@@ -1328,7 +1551,7 @@ async function startBearScene(
     headphones.setConfiguredColor(hpColor);
     if (hpEnabled !== headphones.desired) {
       setHeadphonesEnabled(hpEnabled);
-    } else if (colorChanged || activeVectorRuntime) {
+    } else if (colorChanged || activeVectorRuntime || hatChanged) {
       render();
     }
   }
@@ -1387,7 +1610,8 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
+    // 对方窗口同样不看 document.hidden，理由见 scheduleIdleTick 里的实测说明。
+    if ((!peerMode && isHidden()) || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
 
     const now = performance.now();
     if (activeVectorRuntime) {
@@ -1400,6 +1624,10 @@ async function startBearScene(
       return;
     }
     if (activeIdle === null) {
+      if (peerMode) {
+        render();
+        return;
+      }
       if (pendingSleep || idleExit) {
         scheduleMotion();
         return;
@@ -1459,16 +1687,67 @@ async function startBearScene(
     scheduleMotion();
   }
 
+  /** 菜单里的互动：短动作走 triggerInteraction，摸鱼/手机/趴睡是手动长动作。 */
+  function triggerMenuInteraction(requested: string): void {
+    if (requested === 'fishing' || requested === 'phone' || requested === 'sleep') {
+      if (exitStartedAt !== null || pendingExit || isHidden() || characterSwitch) return;
+      const now = performance.now();
+      endEntrance(now);
+      finishRestReminder(now);
+      stopHeadRub();
+      stopCheekPinch(true);
+      clearInput(true, true);
+      // 摸鱼/手机/趴睡需要先摘耳机（上游 HeadphoneController）：过渡期间不立即起动作，
+      // 等摘完耳机后 advanceHeadphones 会按排队的手动动作继续。
+      if (!actionRequiresHeadphonesOff(requested)) headphones.cancelPendingIdle(now);
+      activeIdle = null;
+      idleExit = null;
+      lastActivityAt = now;
+      if (requestStartIdle(requested, now, true)) scheduleIdleTick(now);
+      render();
+      scheduleMotion();
+      return;
+    }
+    if (isShortIdle(requested) && actionRegistry.findMenuAction(requested)) {
+      triggerInteraction(requested);
+      return;
+    }
+    // 菜单里点的动作当前角色没有（比如刚换过角色、旧菜单还没刷新）：退回到一个
+    // 当前角色能演的随机短动作，别让点击悄无声息。
+    const picked = actionRegistry.pickWeightedRandomAction(Math.random, (entry) => isShortIdle(entry.action.id));
+    if (picked && isShortIdle(picked.action.id)) triggerInteraction(picked.action.id);
+  }
+
   function recordActivity(): void {
-    if (!inputEnabled) return;
+    if (!inputEnabled && !peerMode) return;
     if (activeVectorRuntime) {
       vectorIdle = undefined;
       if (activeVectorRuntime.controller.activeTimelineActionId && !vectorPointerGesture) {
         activeVectorRuntime.controller.stopTimeline();
+        syncVectorAction();
         scheduleMotion();
       }
     }
     wakeFromIdle();
+  }
+
+  /// 按键时用：待机的渐进退场期间爪子还被占着（pawFree 压着），
+  /// 左手键会只转头不抬手 —— 实测 F6-F8 就是这样。直接收掉，让爪子马上可用。
+  function forceWake(): void {
+    const now = performance.now();
+    lastActivityAt = now;
+    pendingSleep = false;
+    if (activeIdle !== null) {
+      if (!peerMode) {
+        if (!activeIdle.manual && activeIdle.kind === 'sleep') sendIdle(null);
+        else sendAnim(activeIdle.kind, false);
+      }
+      activeIdle = null;
+    }
+    idleExit = null;
+    fishingFrameVisible = false;
+    updateSceneLabel();
+    scheduleIdleTick(now);
   }
 
   function wakeFromIdle(force = false): void {
@@ -1516,7 +1795,7 @@ async function startBearScene(
     }
     const box = canvas.getBoundingClientRect();
     mouseScaleX = scene.width / Math.max(1, canvas.clientWidth) * 0.18;
-    mouseScaleY = scene.height / Math.max(1, canvas.clientHeight) * 0.18;
+    mouseScaleY = mouseScaleX;
     const scale = Math.min(window.devicePixelRatio || 1, 2);
     const width = Math.max(1, Math.round(box.width * scale));
     const height = Math.max(1, Math.round(box.height * scale));
@@ -1657,27 +1936,39 @@ async function startBearScene(
     const pawsMoving = updatePaws(seconds, immediate);
     updateGestureOffset(headRubGesture);
     updateGestureOffset(cheekPinchGesture);
-    const rubX = headRubGesture?.offset.x ?? 0;
-    const rubY = headRubGesture?.offset.y ?? 0;
-    const rubAmount = headRubGesture ? 1 : 0;
-    const rubBlend = immediate ? 1 : 1 - Math.exp(-(headRubGesture ? 24 : 16) * seconds);
+    const now = performance.now();
+    // 对端的手和本机的手共用同一套缓动；远端手势只在“对方动了我的宠物”时生效。
+    const activeRub = headRubGesture?.offset ?? (remoteRub && remoteRub.expires > now ? remoteRub : null);
+    const activePinch = cheekPinchGesture?.offset ?? (remotePinch && remotePinch.expires > now ? remotePinch : null);
+    const rubX = activeRub?.x ?? 0;
+    const rubY = activeRub?.y ?? 0;
+    const rubAmount = activeRub ? 1 : 0;
+    const rubBlend = immediate ? 1 : 1 - Math.exp(-(activeRub ? 24 : 16) * seconds);
     headRub.x = approach(headRub.x, rubX, rubBlend, 0.1);
     headRub.y = approach(headRub.y, rubY, rubBlend, 0.1);
     headRub.amount = approach(headRub.amount, rubAmount, rubBlend, 0.006);
     const headMoving = headRub.x !== rubX || headRub.y !== rubY || headRub.amount !== rubAmount;
-    const pinchX = cheekPinchGesture?.offset.x ?? 0;
-    const pinchY = cheekPinchGesture?.offset.y ?? 0;
-    const pinchAmount = cheekPinchGesture ? 1 : 0;
-    if (cheekPinchGesture) cheekPinch.returning = false;
-    const pinchDragBlend = immediate ? 1 : 1 - Math.exp(-(cheekPinchGesture ? 24 : 20) * seconds);
+    const pinchX = activePinch?.x ?? 0;
+    const pinchY = activePinch?.y ?? 0;
+    const pinchAmount = activePinch ? 1 : 0;
+    if (activePinch) cheekPinch.returning = false;
+    const pinchDragBlend = immediate ? 1 : 1 - Math.exp(-(activePinch ? 24 : 20) * seconds);
     cheekPinch.x = approach(cheekPinch.x, pinchX, pinchDragBlend, 0.1);
     cheekPinch.y = approach(cheekPinch.y, pinchY, pinchDragBlend, 0.1);
     // 松手时先让脸颊顺着回弹落回第 0 帧，再平滑收回待机姿态。
-    const settledToRest = cheekPinchGesture !== null || Math.hypot(cheekPinch.x, cheekPinch.y) < 10;
-    const pinchAmountBlend = immediate ? 1 : 1 - Math.exp(-(cheekPinchGesture ? 14 : 13) * seconds);
+    const settledToRest = activePinch !== null || Math.hypot(cheekPinch.x, cheekPinch.y) < 10;
+    const pinchAmountBlend = immediate ? 1 : 1 - Math.exp(-(activePinch ? 14 : 13) * seconds);
     if (settledToRest) cheekPinch.amount = approach(cheekPinch.amount, pinchAmount, pinchAmountBlend, 0.005);
     if (cheekPinch.amount === 0) cheekPinch.returning = false;
     const pinchMoving = cheekPinch.x !== pinchX || cheekPinch.y !== pinchY || cheekPinch.amount !== pinchAmount;
+    // 只广播本机手势：把刚收到的远端手势再发一遍会形成回环。
+    if (!peerMode) {
+      sendTouch('self', 'rub', headRubGesture?.offset.x ?? 0, headRubGesture?.offset.y ?? 0, headRubGesture !== null);
+      sendTouch('self', 'pinch', cheekPinchGesture?.offset.x ?? 0, cheekPinchGesture?.offset.y ?? 0, cheekPinchGesture !== null);
+    } else if (peerId) {
+      sendTouch('peer', 'rub', headRubGesture?.offset.x ?? 0, headRubGesture?.offset.y ?? 0, headRubGesture !== null, peerId);
+      sendTouch('peer', 'pinch', cheekPinchGesture?.offset.x ?? 0, cheekPinchGesture?.offset.y ?? 0, cheekPinchGesture !== null, peerId);
+    }
     render();
     return pawsMoving || headMoving || pinchMoving;
   }
@@ -1734,9 +2025,10 @@ async function startBearScene(
     }
 
     const handsMoving = updateScene(seconds);
+    const glidingMouse = glideMouse(seconds);
     const idleEntering = !isHidden() && activeIdle !== null
       && time - activeIdle.startedAt < idleEnterDuration(activeIdle.kind);
-    const interacting = keysMoving || mouseButtonsMoving || handsMoving || sweat !== null
+    const interacting = keysMoving || mouseButtonsMoving || handsMoving || glidingMouse || sweat !== null
       || canvasProjections.length > 0 || mouseClickEffects.length > 0
       || Boolean(activeVectorRuntime?.controller.isAnimating);
     // Once exit has taken over, an interrupted switch or idle action must
@@ -1868,7 +2160,10 @@ async function startBearScene(
   function hold(source: string, key: KeyPlacement, fromKeyboard = false): void {
     if (inputs.has(source)) return;
     cadence.input();
-    if (fromKeyboard) recordKeyPress();
+    if (fromKeyboard) {
+      forceWake();
+      recordKeyPress();
+    }
     const motion = motions.get(key) ?? { key, holds: 0, progress: 0, completingTap: false, lifting: false };
     inputs.set(source, motion);
     if (motion.holds++ > 0) {
@@ -1908,6 +2203,7 @@ async function startBearScene(
     return event.code === 'Tab' || event.code === 'Escape' || event.metaKey || event.ctrlKey || event.altKey;
   }
 
+  if (!peerMode) {
   window.addEventListener('keydown', (event) => {
     if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
     recordActivity();
@@ -1928,6 +2224,7 @@ async function startBearScene(
     if (!preserveBrowserShortcut(event)) event.preventDefault();
     release(source);
   });
+  }
 
   function resetPointer(): void {
     pointer = null;
@@ -1948,6 +2245,13 @@ async function startBearScene(
   function refreshMouseIdleTimer(): void {
     mouseIdleAt = performance.now() + mouseIdleDelayMs;
     if (mouseIdleTimer === undefined) mouseIdleTimer = window.setTimeout(checkMouseIdle, mouseIdleDelayMs);
+  }
+
+  // 滚轮：手放到鼠标上握着，鼠标本身不位移。
+  // 不借 moveMouse —— 零位移不伸手，本机和对端会不一致。
+  function scrollWheel(): void {
+    refreshMouseIdleTimer();
+    scheduleMotion();
   }
 
   function setMouseButton(button: MouseButton, down: boolean): void {
@@ -1986,12 +2290,42 @@ async function startBearScene(
     const direction = workstation.devicesFacePet ? -1 : 1;
     const dx = direction * deltaX * mouseScaleX;
     const dy = direction * deltaY * mouseScaleY;
-    mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
-    mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
+    if (peerMode) {
+      // 对方窗口：把这一步加到目标上，实际位置由 animate 在一条 op 的时长内匀速走过去。
+      mouseGoal.x = Math.max(home.x - 10, Math.min(home.x + 10, mouseGoal.x + dx));
+      mouseGoal.y = Math.max(home.y - 12, Math.min(home.y + 12, mouseGoal.y + dy));
+      mouseFrom.x = mouse.x;
+      mouseFrom.y = mouse.y;
+      mouseGlideProgress = 0;
+      mouseGliding = 1;
+    } else {
+      mouse.x = Math.max(home.x - 10, Math.min(home.x + 10, mouse.x + dx));
+      mouse.y = Math.max(home.y - 12, Math.min(home.y + 12, mouse.y + dy));
+    }
     refreshMouseIdleTimer();
-    if (wasIdle || mouse.x !== previousX || mouse.y !== previousY) scheduleMotion();
+    if (wasIdle || mouseGliding || mouse.x !== previousX || mouse.y !== previousY) scheduleMotion();
   }
 
+  /** 对方窗口：收到一条 op 就在 op 间隔内匀速走到目标，到点即停。
+   *  不用「每帧追 31%」的缓动 —— goal 每 50ms 反向时 mouse 永远追不到头，
+   *  快速来回甩的幅度会被压掉一半以上。匀速走的话 op 间隔 = 走一步的时长，
+   *  幅度不压缩，只是帧率比本机低。 */
+  const mouseGlideMs = 50; // 和 Rust 的 MOUSE_OP_INTERVAL_MS 对齐
+  function glideMouse(seconds: number): boolean {
+    if (!mouseGliding) return false;
+    mouseGlideProgress = Math.min(1, mouseGlideProgress + seconds * 1000 / mouseGlideMs);
+    mouse.x = mouseFrom.x + (mouseGoal.x - mouseFrom.x) * mouseGlideProgress;
+    mouse.y = mouseFrom.y + (mouseGoal.y - mouseFrom.y) * mouseGlideProgress;
+    if (mouseGlideProgress >= 1) {
+      mouse.x = mouseGoal.x;
+      mouse.y = mouseGoal.y;
+      mouseGliding = 0;
+      return false;
+    }
+    return true;
+  }
+
+  if (!peerMode) {
   window.addEventListener('pointermove', (event) => {
     if (event.pointerType !== 'mouse' || !inputEnabled) return;
     const gesture = cheekPinchGesture?.pointerId === event.pointerId ? cheekPinchGesture
@@ -2064,10 +2398,7 @@ async function startBearScene(
     if (!petWindow && event.target === canvas) {
       const hovered = scenePoint(event);
       const canHover = activeVectorRuntime
-        ? actionRegistry.hasAnyPointerGesture() && Boolean(findHitRegionAt(ctx, hitRegions, {
-            x: hovered.x * canvas.width / scene.width,
-            y: hovered.y * canvas.height / scene.height,
-          }))
+        ? actionRegistry.hasAnyPointerGesture() && Boolean(findHitRegionAt(ctx, hitRegions, sceneToCanvas(hovered)))
         : actionRegistry.hasAnyPointerGesture() && (
             (Boolean(actionRegistry.matchPointerGesture('head', 'drag')) && isOnHead(hovered))
             || (Boolean(actionRegistry.matchPointerGesture('cheek', 'drag')) && isOnCheek(hovered))
@@ -2088,13 +2419,16 @@ async function startBearScene(
     resetPointer();
     scheduleMotion();
   });
+  }
 
   function scenePoint(
     { clientX, clientY }: Pick<PointerEvent, 'clientX' | 'clientY'>, box = canvas.getBoundingClientRect(),
   ): MousePosition {
+    const scale = box.width / scene.width;
+    const top = box.height - scale * scene.height;
     return {
-      x: (clientX - box.left) * scene.width / box.width,
-      y: (clientY - box.top) * scene.height / box.height,
+      x: (clientX - box.left) / scale,
+      y: (clientY - box.top - top) / scale,
     };
   }
 
@@ -2103,8 +2437,10 @@ async function startBearScene(
     const sample = gesture.sample;
     sample.pending = false;
     const box = sample.bounds;
-    const dx = (sample.clientX - box.left) * scene.width / box.width - gesture.start.x;
-    const dy = (sample.clientY - box.top) * scene.height / box.height - gesture.start.y;
+    const scalePx = box.width / scene.width;
+    const top = box.height - scalePx * scene.height;
+    const dx = (sample.clientX - box.left) / scalePx - gesture.start.x;
+    const dy = (sample.clientY - box.top - top) / scalePx - gesture.start.y;
     // 保留鼠标移动方向，限制拖出头部后颈部的摆幅。
     const scale = Math.max(1, Math.hypot(dx, dy) / headRubRadius);
     const x = dx / scale;
@@ -2117,10 +2453,7 @@ async function startBearScene(
 
   function hitTestRegion(regionId: string, point: MousePosition): boolean {
     if (!hitRegions.length) return false;
-    return hitTestRegionById(ctx, hitRegions, regionId, {
-      x: point.x * canvas.width / scene.width,
-      y: point.y * canvas.height / scene.height,
-    });
+    return hitTestRegionById(ctx, hitRegions, regionId, sceneToCanvas(point));
   }
 
   function isOnHead(point: MousePosition): boolean {
@@ -2131,10 +2464,22 @@ async function startBearScene(
     return hitTestRegion('cheek', point);
   }
 
+  function noteGestureActive(active: boolean): void {
+    // 对方窗口的手势不该动主窗的钩子上报开关：set_gesture_active 是全局的，
+    // 对方窗口拖头/捏脸期间会把主窗的「移动鼠标」op 一起压掉。
+    if (peerMode) return;
+    void tauri?.core.invoke('set_gesture_active', { active }).catch(() => {});
+  }
+
+  function noteGestureEnded(): void {
+    if (!headRubGesture && !cheekPinchGesture) noteGestureActive(false);
+  }
+
   function stopHeadRub(): boolean {
     if (!headRubGesture) return false;
     const { pointerId } = headRubGesture;
     headRubGesture = null;
+    noteGestureEnded();
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
     canvas.classList.remove('head-rubbing');
     status.textContent = '';
@@ -2146,6 +2491,7 @@ async function startBearScene(
     if (cheekPinchGesture) {
       const { pointerId } = cheekPinchGesture;
       cheekPinchGesture = null;
+      noteGestureEnded();
       if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId);
       canvas.classList.remove('head-rubbing');
       if (status.textContent === `正在捏${character}的脸`) status.textContent = '';
@@ -2177,7 +2523,10 @@ async function startBearScene(
     if (controller.startPointer(action) || controller.startTimeline(action, performance.now())) {
       gesture.active = action;
       canvas.classList.add('head-rubbing');
+      syncVectorAction();
       scheduleMotion();
+    } else {
+      syncVectorAction();
     }
   }
 
@@ -2204,6 +2553,7 @@ async function startBearScene(
     } else if (pressedAction && isTimelineBehavior(pressedAction.behavior) && pressedAction.behavior.loop) {
       controller.stopTimeline();
     }
+    syncVectorAction();
     scheduleMotion();
   }
 
@@ -2221,6 +2571,7 @@ async function startBearScene(
 
   if (!petWindow) canvas.addEventListener('pointerleave', () => canvas.classList.remove('head-rub-hover'));
 
+  if (!peerMode) {
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null || pendingExit) return;
     if (!inputEnabled || isInteractionBlocked()) {
@@ -2232,10 +2583,7 @@ async function startBearScene(
       ? undefined : keyAtPoint(point.x, point.y, workstation.devicesFacePet, workstation.keyboardLayout);
     if (!key) {
       if (activeVectorRuntime && event.isPrimary && event.pointerType === 'mouse' && actionRegistry.hasAnyPointerGesture()) {
-        const hit = findHitRegionAt(ctx, hitRegions, {
-          x: point.x * canvas.width / scene.width,
-          y: point.y * canvas.height / scene.height,
-        });
+        const hit = findHitRegionAt(ctx, hitRegions, sceneToCanvas(point));
         if (hit && actionRegistry.hasPointerArea(hit.id)) {
           cadence.input();
           canvas.setPointerCapture(event.pointerId);
@@ -2265,6 +2613,7 @@ async function startBearScene(
         canvas.setPointerCapture(event.pointerId);
         cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
         cheekPinch.returning = false;
+        noteGestureActive(true);
         resetPointer();
         resetMouseButtons();
         clearMouseClickEffects(80);
@@ -2277,6 +2626,7 @@ async function startBearScene(
         cadence.input();
         canvas.setPointerCapture(event.pointerId);
         headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
+        noteGestureActive(true);
         resetPointer();
         resetMouseButtons();
         clearMouseClickEffects(80);
@@ -2346,6 +2696,7 @@ async function startBearScene(
     if (stopHeadRub()) scheduleMotion();
     if (pendingKeyTap) finishKeyTap(!movedPastTap(event, pendingKeyTap.start));
   });
+  }
 
   function clearInput(cancelGestures: boolean, resetNativeMouse: boolean): void {
     if (cancelGestures) finishVectorGesture(true);
@@ -2431,6 +2782,7 @@ async function startBearScene(
         activeVectorRuntime = isVectorRuntime(preparedRuntime) ? preparedRuntime : null;
         actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
         headphones.resetToOff(true);
+        syncVectorAction();
         const legacy = refToLegacyCharacter(selection);
         if (legacy) {
           character = legacy;
@@ -2473,7 +2825,7 @@ async function startBearScene(
   }, startupSelectionVersion);
 
   window.addEventListener('blur', () => resetInput());
-  if (petWindow) {
+  if (petWindow && !peerMode) {
     void petWindow.listen<CharacterActivationRequest>('pet-activate-selection', ({ payload }) => {
       void activation.request(payload.selection, { requestSeq: payload.requestSeq }).catch(console.error);
     });
@@ -2546,6 +2898,9 @@ async function startBearScene(
       } else if (payload.kind === 'mouseButton') {
         nativeMouse = true;
         setMouseButton(payload.button, payload.down);
+      } else if (payload.kind === 'scroll') {
+        nativeMouse = true;
+        scrollWheel();
       } else if (payload.kind === 'key' || payload.kind === 'backgroundKey') {
         const source = `background:${payload.code}`;
         if (!payload.down) {
@@ -2559,7 +2914,7 @@ async function startBearScene(
     });
     void petWindow.listen<string | { actionId: string; version: number }>('pet-interact', ({ payload }) => {
       if (typeof payload === 'string') {
-        if (!activeVectorRuntime && isShortIdle(payload)) triggerInteraction(payload);
+        if (!activeVectorRuntime) triggerMenuInteraction(payload);
         return;
       }
       if (payload.version !== activation.version) return;
@@ -2586,6 +2941,7 @@ async function startBearScene(
       pendingExit = true;
       vectorHandoff = null;
       activeVectorRuntime?.controller.reset();
+      syncVectorAction();
       endEntrance(now);
       finishRestReminder(now);
       wakeFromIdle(true);
@@ -2600,8 +2956,10 @@ async function startBearScene(
         pendingExit = false;
         headphones.resetToOff(true);
         exitStartedAt = now;
+        sendAnim('exit', true);
         cancelMotion();
-        ctx.clearRect(0, 0, scene.width, scene.height);
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
         runtimeHost.releaseLayers(false);
         return;
       }
@@ -2614,7 +2972,441 @@ async function startBearScene(
       }
       beginExitAnimation(now);
     });
+    void onPeerTouch((payload) => {
+      if (payload.target !== 'peer') return;
+      setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', payload.x, payload.y, payload.on);
+    });
     window.addEventListener('focus', () => resetInput(false));
+  }
+
+  // ---- 对方窗口（peer mode）----
+  function applyPeerPrefs(prefs: PetPreferences): void {
+    setBaseOpacity(prefs.opacity);
+    if (workstation.devicesFacePet !== prefs.devicesFacePet) {
+      workstation.devicesFacePet = prefs.devicesFacePet;
+      const home = mouseHomeFor(workstation.keyboardLayout);
+      mouse.x = 2 * home.x - mouse.x;
+      mouse.y = 2 * home.y - mouse.y;
+      finishKeyTap(false);
+      clearKeyProjections();
+      clearMouseClickEffects();
+      if (left.target === 'mouse') left.from = null;
+      else updateHand(left, null, 0);
+      updateHand(right, null, 0);
+      clearTypingIdle();
+      scheduleMotion();
+    }
+    setProjectionEnabled(prefs.keyProjection);
+  }
+
+  function setPeerCharacterInstant(next: Character): void {
+    character = next;
+    selectedCharacter = next;
+    characterSwitch = null;
+    syncActiveMember(legacyCharacterToRef(next).memberId);
+    updateSceneLabel();
+  }
+
+  function readPeerSelection(payload: Record<string, unknown>): CharacterRef | null {
+    const raw = payload.selection;
+    if (!raw || typeof raw !== 'object') return null;
+    const record = raw as { packId?: unknown; memberId?: unknown };
+    if (typeof record.packId !== 'string' || typeof record.memberId !== 'string') return null;
+    if (!record.packId || !record.memberId) return null;
+    return { packId: record.packId, memberId: record.memberId };
+  }
+
+  let peerPackSeq = 0;
+
+  /** 对端窗口切运行时（换外部包 / 切回内置）时，清掉上一个运行时留下的待机与过渡状态。 */
+  function resetPeerRuntimeState(next: Character | null): void {
+    window.clearTimeout(idleTimer);
+    idleTimer = undefined;
+    idleTimerAt = Infinity;
+    activeIdle = null;
+    idleExit = null;
+    pendingSleep = false;
+    vectorIdle = undefined;
+    vectorHandoff = null;
+    fishingFrameVisible = false;
+    characterSwitch = null;
+    if (next) {
+      character = next;
+      selectedCharacter = next;
+    }
+    status.textContent = '';
+    updateSceneLabel();
+  }
+
+  function applyPeerBuiltinCharacter(next: Character, first: boolean): void {
+    if (runtimeHost.packId !== BUILTIN_PACK_ID) {
+      const builtinRt = createBuiltinPackRuntime();
+      runtimeHost.activateRuntime(builtinRt, legacyCharacterToRef(next).memberId);
+      activeVectorRuntime = null;
+      actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
+      resetPeerRuntimeState(next);
+      render();
+      scheduleIdleTick(performance.now());
+      scheduleMotion();
+      return;
+    }
+    if (first) {
+      setPeerCharacterInstant(next);
+      updateSceneLabel();
+      render();
+      scheduleIdleTick(performance.now());
+    } else if (next !== selectedCharacter) {
+      selectCharacter(next);
+    }
+  }
+
+  function replayPeerMissedAnim(missedAnim: string | null): void {
+    if (!missedAnim) return;
+    try {
+      applyPeerAnim(JSON.parse(missedAnim) as AnimPayload);
+    } catch {
+      // 坏帧当没有
+    }
+  }
+
+  async function applyPeerSelection(
+    selection: CharacterRef,
+    fallback: Character,
+    first: boolean,
+    missedAnim: string | null,
+  ): Promise<void> {
+    const seq = ++peerPackSeq;
+    if (selection.packId === BUILTIN_PACK_ID) {
+      applyPeerBuiltinCharacter(refToLegacyCharacter(selection) ?? fallback, first);
+      if (first) {
+        canvas.style.visibility = '';
+        replayPeerMissedAnim(missedAnim);
+      }
+      return;
+    }
+    if (!tauri) {
+      applyPeerBuiltinCharacter(fallback, first);
+      if (first) canvas.style.visibility = '';
+      return;
+    }
+    try {
+      const payload = await tauri.core.invoke<ValidatedPackPayload>('load_character_pack', {
+        packId: selection.packId,
+      });
+      if (seq !== peerPackSeq) return;
+      const runtime = createVectorPackRuntime(payload);
+      runtimeHost.activateRuntime(runtime, selection.memberId);
+      activeVectorRuntime = isVectorRuntime(runtime) ? runtime : null;
+      actionRegistry.bind(runtimeHost.runtime, runtimeHost.memberId);
+      // 外部包不戴帽、也不继承上一个内置角色的待机/过渡；character 仍跟着对端身份走，
+      // 揉捏提示文案（正在揉${character}的头）才不会停在旧角色名上。
+      resetPeerRuntimeState(fallback);
+      render();
+      scheduleIdleTick(performance.now());
+      scheduleMotion();
+      if (first) {
+        canvas.style.visibility = '';
+        replayPeerMissedAnim(missedAnim);
+      }
+    } catch (error) {
+      if (seq !== peerPackSeq) return;
+      console.error('加载对端角色包失败', error);
+      applyPeerBuiltinCharacter(fallback, true);
+      if (first) {
+        canvas.style.visibility = '';
+        replayPeerMissedAnim(missedAnim);
+      }
+    }
+  }
+
+  function applyPeerState(payload: Record<string, unknown>): void {
+    const fallback: Character = payload.character === '布布' ? '布布' : '一二';
+    const layout = typeof payload.keyboardLayout === 'string' ? payload.keyboardLayout : '';
+    const nextHat: HatId = isHat(payload.hat) ? payload.hat : 'none';
+    const missedAnim = typeof payload.anim === 'string' ? payload.anim : null;
+    const first = !peerIdentified;
+    peerIdentified = true;
+    if (isKeyboardLayout(layout)) setKeyboardLayout(layout);
+    if (nextHat !== hat) hat = nextHat;
+    const selection = readPeerSelection(payload);
+    if (selection) {
+      void applyPeerSelection(selection, fallback, first, missedAnim);
+      return;
+    }
+    applyPeerBuiltinCharacter(fallback, first);
+    render();
+    if (first) {
+      canvas.style.visibility = '';
+      replayPeerMissedAnim(missedAnim);
+    }
+  }
+
+  function setPeerEntrance(on: boolean): void {
+    if (on) {
+      entranceStartedAt = performance.now();
+    } else {
+      // 必须先让 endEntrance 看到非空的 entranceStartedAt，否则它直接 early return，
+      // lastActivityAt / 场景标签都不会收尾。
+      endEntrance(performance.now());
+      entranceStartedAt = null;
+    }
+    fishingFrameVisible = false;
+    scheduleMotion();
+  }
+
+  function setPeerExit(on: boolean): void {
+    exitStartedAt = on ? performance.now() : null;
+    if (on) {
+      exitDuration = actionRegistry.planExit().durationMs;
+      activeVectorRuntime?.controller.reset();
+      vectorIdle = undefined;
+      endEntrance();
+      wakeFromIdle(true);
+      stopCheekPinch(true);
+      resetInput();
+      clearKeyProjections();
+      syncPassThroughHover();
+      updateSceneLabel();
+    }
+    scheduleMotion();
+  }
+
+  function setPeerIdle(kind: IdleKind, on: boolean, ms?: number, elapsed?: number): void {
+    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep' && !isShortIdle(kind)) return;
+    if (isShortIdle(kind) && !actionRegistry.findMenuAction(kind)) return;
+    const now = performance.now();
+    if (on) {
+      wakeFromIdle();
+      idleExit = null;
+      const manualNow = typeof ms === 'number' && ms > 0;
+      const already = typeof elapsed === 'number' && elapsed > 0 ? elapsed : 0;
+      if (activeIdle?.kind !== kind) {
+        startIdle(kind, now, manualNow, already);
+      } else if (manualNow && activeIdle) {
+        activeIdle.manual = true;
+        activeIdle.until = now + (ms as number);
+      }
+      scheduleIdleTick(now);
+      scheduleMotion();
+    } else if (activeIdle?.kind === kind) {
+      beginIdleExit(now);
+      scheduleMotion();
+    }
+  }
+
+  /**
+   * 外部角色包的时间线动作：对端主窗把 action id 当 kind 发过来，这里按 id 找当前
+   * 角色的同名动作重播。循环待机（idle trigger 带 loop）和主窗一样强制 loop，
+   * 其余动作按 ms/elapsed 对齐进度；收到 off 时停掉当前时间线。
+   */
+  function setPeerVectorAction(actionId: string, on: boolean, ms?: number, elapsed?: number): void {
+    const runtime = activeVectorRuntime;
+    if (!runtime) return;
+    const controller = runtime.controller;
+    if (!on) {
+      if (controller.activeTimelineActionId === actionId) {
+        controller.stopTimeline();
+        scheduleMotion();
+      }
+      return;
+    }
+    const base = actionRegistry.getAction(actionId);
+    if (!base) return;
+    const behavior = base.behavior;
+    if (!isTimelineBehavior(behavior)) return;
+    if (controller.activeTimelineActionId === actionId) return;
+    const loop = base.triggers.some((trigger) => trigger.type === 'idle' && trigger.loop === true);
+    const action: ActionRegistration = loop ? { ...base, behavior: { ...behavior, loop: true } } : base;
+    const now = performance.now();
+    const total = timelineDurationMs(behavior);
+    const already = typeof elapsed === 'number' && elapsed > 0
+      ? elapsed
+      : typeof ms === 'number' && ms > 0 && total > ms ? total - ms : 0;
+    wakeFromIdle();
+    idleExit = null;
+    if (controller.startTimeline(action, now - already)) scheduleMotion();
+  }
+
+  function applyPeerAnim(payload: AnimPayload): void {
+    const kind = String(payload?.kind ?? '');
+    const on = Boolean(payload?.on);
+    if (kind === 'entrance') {
+      setPeerEntrance(on);
+      return;
+    }
+    if (kind === 'exit') {
+      setPeerExit(on);
+      return;
+    }
+    if (activeVectorRuntime) {
+      setPeerVectorAction(kind, on, payload.ms, payload.elapsed);
+      return;
+    }
+    if (kind === 'fishing' || kind === 'phone' || kind === 'sleep' || isShortIdle(kind)) {
+      setPeerIdle(kind as IdleKind, on, payload.ms, payload.elapsed);
+    }
+  }
+
+  function applyPeerIdleState(elapsedMs: number | null): void {
+    if (elapsedMs === null) {
+      if (activeIdle?.kind === 'sleep' && !activeIdle.manual) {
+        beginIdleExit(performance.now());
+        scheduleMotion();
+      }
+      return;
+    }
+    const now = performance.now();
+    if (activeIdle?.kind === 'sleep' && !activeIdle.manual) return;
+    wakeFromIdle();
+    idleExit = null;
+    startIdle('sleep', now, false, Math.max(0, elapsedMs));
+    scheduleIdleTick(now);
+  }
+
+  function setRemoteTouch(target: 'head' | 'cheek', x: number, y: number, on: boolean): void {
+    const state = on ? { x, y, expires: performance.now() + touchTtlMs } : null;
+    if (target === 'head') remoteRub = state;
+    else remotePinch = state;
+    scheduleMotion();
+  }
+
+  function peerMouseButton(name: string): MouseButton | null {
+    return name === '左键' ? 'left' : name === '右键' ? 'right' : name === '中键' ? 'middle' : null;
+  }
+
+  function applyPeerOp(op: string): void {
+    recordActivity();
+    // 松开帧不受手动动作/退场影响：先把按住状态收掉，否则手会一直按着。
+    if (op.startsWith('松开 ')) {
+      release(`peer:按 ${op.slice(3)}`);
+      return;
+    }
+    if (op.startsWith('松开')) {
+      const released = peerMouseButton(op.slice(2));
+      if (released) setMouseButton(released, false);
+      return;
+    }
+    if (isManualInteractionActive()) return;
+    if (op.startsWith('移动鼠标')) {
+      const match = /([+-]\d+),([+-]\d+)/.exec(op);
+      if (match) moveMouse(Number(match[1]), Number(match[2]));
+      return;
+    }
+    if (op.startsWith('按下')) {
+      const pressed = peerMouseButton(op.slice(2));
+      if (pressed) setMouseButton(pressed, true);
+      return;
+    }
+    if (op === '滚轮') {
+      scrollWheel();
+      return;
+    }
+    if (!op.startsWith('按 ')) return;
+    const code = op.slice(2);
+    const key = keyForCode(code, workstation.keyboardLayout);
+    if (!key) return;
+    hold(`peer:按 ${code}`, key);
+  }
+
+  function playTouchFromMenu(kind: 'rub' | 'pinch'): void {
+    if (exitStartedAt !== null) return;
+    const gesture: HeadRubGesture = { pointerId: -1, start: { x: 0, y: 0 }, offset: { x: 0, y: 0 } };
+    if (kind === 'rub') {
+      headRubGesture = gesture;
+    } else {
+      cheekPinch.returning = false;
+      cheekPinchGesture = gesture;
+    }
+    canvas.classList.add('head-rubbing');
+    status.textContent = kind === 'rub' ? `正在揉${character}的头` : `正在捏${character}的脸`;
+    updateSceneLabel();
+    scheduleMotion();
+    const startedAt = performance.now();
+    const swing = (now: number): void => {
+      const elapsed = now - startedAt;
+      if (elapsed >= menuTouchMs) {
+        if (headRubGesture === gesture) stopHeadRub();
+        if (cheekPinchGesture === gesture) stopCheekPinch();
+        scheduleMotion();
+        return;
+      }
+      const progress = elapsed / menuTouchMs;
+      const phase = Math.sin(progress * Math.PI * 4);
+      gesture.offset.x = kind === 'rub' ? phase * 16 : phase * 8;
+      gesture.offset.y = kind === 'rub' ? Math.sin(progress * Math.PI * 2) * 6 : 0;
+      scheduleMotion();
+      window.requestAnimationFrame(swing);
+    };
+    window.requestAnimationFrame(swing);
+  }
+
+  if (peerMode) {
+    canvas.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null) return;
+      const point = scenePoint(event);
+      const mouse = event.isPrimary && event.pointerType === 'mouse';
+      if (mouse && isOnCheek(point)) {
+        cadence.input();
+        canvas.setPointerCapture(event.pointerId);
+        cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
+        cheekPinch.returning = false;
+        noteGestureActive(true);
+        resetPointer();
+        resetMouseButtons();
+        clearMouseClickEffects(80);
+        canvas.classList.remove('head-rub-hover');
+        canvas.classList.add('head-rubbing');
+        status.textContent = `正在捏${character}的脸`;
+        updateSceneLabel();
+        scheduleMotion();
+      } else if (mouse && isOnHead(point)) {
+        cadence.input();
+        canvas.setPointerCapture(event.pointerId);
+        headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
+        noteGestureActive(true);
+        resetPointer();
+        resetMouseButtons();
+        clearMouseClickEffects(80);
+        canvas.classList.remove('head-rub-hover');
+        canvas.classList.add('head-rubbing');
+        status.textContent = `正在揉${character}的头`;
+        scheduleMotion();
+      } else if (event.isPrimary) {
+        resetMouseButtons();
+        clearMouseClickEffects(80);
+        startPetDragging();
+      }
+    });
+    window.addEventListener('pointermove', (event) => {
+      const gesture = cheekPinchGesture?.pointerId === event.pointerId ? cheekPinchGesture
+        : headRubGesture?.pointerId === event.pointerId ? headRubGesture : null;
+      if (!gesture) return;
+      if ((event.buttons & 1) === 0) {
+        const stopped = gesture === cheekPinchGesture ? stopCheekPinch() : stopHeadRub();
+        if (stopped) scheduleMotion();
+        return;
+      }
+      if (!canvas.hasPointerCapture(event.pointerId)) canvas.setPointerCapture(event.pointerId);
+      const sample = gesture.sample ??= {
+        clientX: event.clientX, clientY: event.clientY, bounds: canvas.getBoundingClientRect(), pending: true,
+      };
+      sample.clientX = event.clientX;
+      sample.clientY = event.clientY;
+      sample.pending = true;
+      if (frameId === null && !updateGestureOffset(gesture)) return;
+      scheduleMotion();
+    });
+    const endPeerPointer = (event: PointerEvent) => {
+      if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
+      if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
+    };
+    window.addEventListener('pointerup', endPeerPointer);
+    window.addEventListener('pointercancel', endPeerPointer);
+    canvas.addEventListener('lostpointercapture', (event) => {
+      const isGesture = cheekPinchGesture?.pointerId === event.pointerId || headRubGesture?.pointerId === event.pointerId;
+      if (!isGesture || (event.buttons & 1) === 0) endPeerPointer(event);
+    });
+    window.addEventListener('blur', () => resetInput());
   }
   let hiddenLayerTimer: number | undefined;
   function syncVisibility(): void {
@@ -2624,6 +3416,7 @@ async function startBearScene(
       if (pendingExit || exitStartedAt !== null) return;
       cancelMotion();
       activeVectorRuntime?.controller.reset();
+      syncVectorAction();
       vectorIdle = undefined;
       vectorHandoff = null;
       if (headphones.phase === 'puttingOn') {
@@ -2683,7 +3476,7 @@ async function startBearScene(
     }, { once: true });
   }
   if (adaptive) watchPixelRatio();
-  if (startupSelection && restoreExternal) {
+  if (!peerMode && startupSelection && restoreExternal) {
     const outcome = await activation.request(startupSelection, {
       skipCommit: true,
       incomingVersion: startupSelectionVersion,
@@ -2695,6 +3488,33 @@ async function startBearScene(
   restartRestTimer(performance.now());
   updateSceneLabel();
   resizeCanvas();
-  if (entranceStartedAt !== null || headphones.isTransitioning()) scheduleMotion();
+  if (entranceStartedAt !== null) {
+    if (!peerMode) sendAnim('entrance', true);
+    scheduleMotion();
+  } else if (headphones.isTransitioning()) {
+    scheduleMotion();
+  }
   updateIdleScene();
+  peerReady = true;
+  for (const task of peerQueue.splice(0)) task();
+  // 建窗时 Rust 立刻 eval 进来的 state / anim 往往早于 webview 就绪（window.__peer
+  // 还没挂上或页面还没加载），那些帧会丢；只靠实时帧的话 canvas 会一直停在
+  // visibility:hidden，窗口看起来就是「闪一下没了」。这里主动补一次 Rust 记着的
+  // 最新状态（和旧 peer.ts 的 get_companion 兜底一致）。
+  if (peerMode && peerId && tauri && !peerIdentified) {
+    try {
+      const view = await tauri.core.invoke<{ peers: Array<Record<string, unknown>> }>('get_companion');
+      // 窗口标签是 Rust 按 peer_label 洗过的 id（只留字母数字、-、_，最多 40 位），
+      // 所以先按原 id 比，比不中再按同样的规则洗一遍比。
+      const mine = (view.peers ?? []).find((peer) => {
+        if (!peer || typeof peer.id !== 'string') return false;
+        if (peer.id === peerId) return true;
+        const safe = peer.id.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+        return `peer-${safe || 'unknown'}` === windowLabel;
+      });
+      if (mine && !peerIdentified) applyPeerState(mine);
+    } catch {
+      // 读不到就保持默认画面，等实时帧
+    }
+  }
 }

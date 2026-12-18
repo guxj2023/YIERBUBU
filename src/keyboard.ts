@@ -1,4 +1,5 @@
 import { fillRoundRect } from './drawUtils';
+import { numpadAliases87 } from './numpadAliases';
 import { resolveDeviceTheme, type DeviceThemeInput } from './characters/deviceTheme';
 import type { DeviceThemePreset } from './characters/types';
 
@@ -237,6 +238,7 @@ const layoutSpecs: Record<KeyboardLayout, LayoutSpec> = {
     aliases: {
       Fn: 'MetaRight',
       NumpadEnter: 'Enter',
+      ...numpadAliases87,
     },
   },
   '98': {

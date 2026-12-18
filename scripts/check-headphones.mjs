@@ -182,6 +182,20 @@ for (const off of ['cheekRub', 'stretch', 'makeup', 'fishing', 'phone', 'sleep']
   assert.equal(builtinAccessoriesFor('一二')[0].defaultVariant, 'silver');
   assert.equal(builtinAccessoriesFor('布布')[0].defaultVariant, 'midnight');
 
+  // Builtin hat is exposed as a regular accessory with style variants.
+  const builtinAccs = builtinAccessoriesFor('一二');
+  assert.equal(builtinAccs.length, 2);
+  const hatAcc = builtinAccs.find((a) => a.id === 'hat');
+  assert.ok(hatAcc, 'builtin hat accessory missing');
+  assert.equal(hatAcc.label, '帽子');
+  assert.equal(hatAcc.defaultEnabled, false);
+  assert.equal(hatAcc.defaultVariant, 'huangdi');
+  assert.equal(hatAcc.variantLabel, '款式');
+  assert.deepEqual(
+    hatAcc.variants.map((v) => v.id),
+    ['huangdi', 'mian', 'beanie', 'crown', 'graduation', 'santa', 'wizard', 'magician'],
+  );
+
   const hp = new HeadphoneController();
   hp.initFromPreference(true, 0, false, null);
   assert.equal(hp.configuredColor, null);

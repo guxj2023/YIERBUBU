@@ -6,6 +6,12 @@ import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type P
 interface PetMenuState {
   paused: boolean;
   character: Character;
+  /** 当前戴的帽子（hat.ts 白名单里的 ID；未知值按不戴处理）。 */
+  hat?: string | null;
+  /** 非空 = 从对方窗口打开的，只显示揉头 / 捏脸。 */
+  peerId?: string | null;
+  /** 那个对端的角色。菜单主题跟它走。 */
+  peerCharacter?: string | null;
   selection?: CharacterSelection;
   selectionVersion?: number;
   isBuiltin?: boolean;
@@ -19,16 +25,22 @@ interface PetMenuState {
 type MenuActionPayload =
   | string
   | { interact: string }
-  | { interactAction: { actionId: string; selectionVersion: number } };
+  | { interactAction: { actionId: string; selectionVersion: number } }
+  | { hat: string }
+  | { touchPeer: { kind: 'rub' | 'pinch' } };
 type CategoryId = 'eat' | 'drink' | 'do';
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
+const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
 const rootMenu = document.querySelector<HTMLDivElement>('#menu-root')!;
+let peerMode = false;
 const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-trigger')!;
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
 const customInteractMenu = document.querySelector<HTMLDivElement>('#submenu-custom-interact')!;
 const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-character')!;
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
+const hatTrigger = document.querySelector<HTMLButtonElement>('#hat-trigger')!;
+const hatMenu = document.querySelector<HTMLDivElement>('#submenu-hat')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
 const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
@@ -77,7 +89,7 @@ function clearTimers() {
 }
 
 function menuItems(panel: HTMLElement): HTMLButtonElement[] {
-  return [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].filter((el) => !el.hidden);
+  return [...panel.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]')].filter((el) => !el.hidden);
 }
 
 function activeInteractPanel(): HTMLDivElement {
@@ -105,6 +117,16 @@ function measurePanel(panel: HTMLDivElement, naturalHeight = true): { width: num
 }
 
 function measureCurrentMetrics(naturalHeight = true): MenuLayoutMetrics {
+  if (peerMode) {
+    const peer = measurePanel(peerMenu, naturalHeight);
+    return {
+      rootWidth: peer.width,
+      level2Width: 0,
+      level3Width: 0,
+      width: stageMargin * 2 + peer.width,
+      height: stageMargin * 2 + peer.height,
+    };
+  }
   const root = measurePanel(rootMenu, naturalHeight);
   if (!hasInteractSubmenu) {
     return {
@@ -126,6 +148,9 @@ function measureCurrentMetrics(naturalHeight = true): MenuLayoutMetrics {
     };
   }
   const level2 = measurePanel(interactMenu, naturalHeight);
+  const hat = measurePanel(hatMenu, naturalHeight);
+  const level2Width = Math.max(level2.width, hat.width);
+  const level2Height = Math.max(level2.height, hat.height);
   let level3Width = 0;
   let level3Height = 0;
   for (const panel of categoryPanels.values()) {
@@ -133,11 +158,11 @@ function measureCurrentMetrics(naturalHeight = true): MenuLayoutMetrics {
     if (size.width > level3Width) level3Width = size.width;
     if (size.height > level3Height) level3Height = size.height;
   }
-  const width = stageMargin * 2 + root.width + panelGap + level2.width + panelGap + level3Width;
-  const height = stageMargin * 2 + Math.max(root.height, level2.height, level3Height);
+  const width = stageMargin * 2 + root.width + panelGap + level2Width + panelGap + level3Width;
+  const height = stageMargin * 2 + Math.max(root.height, level2Height, level3Height);
   return {
     rootWidth: root.width,
-    level2Width: level2.width,
+    level2Width,
     level3Width,
     width,
     height,
@@ -198,6 +223,7 @@ function repositionOpenPanels() {
   applyPanelOffsets();
   const level2Panel = activeInteractPanel();
   if (!level2Panel.hidden) positionPanel(level2Panel, interactTrigger);
+  if (!hatMenu.hidden) positionPanel(hatMenu, hatTrigger);
   if (activeCategory) {
     const trigger = categoryTriggers.find(item => item.dataset.category === activeCategory);
     const panel = categoryPanels.get(activeCategory);
@@ -225,6 +251,8 @@ function closeSubmenus() {
   interactMenu.hidden = true;
   customInteractMenu.hidden = true;
   interactTrigger.setAttribute('aria-expanded', 'false');
+  hatMenu.hidden = true;
+  hatTrigger.setAttribute('aria-expanded', 'false');
 }
 
 function openInteractMenu() {
@@ -232,10 +260,29 @@ function openInteractMenu() {
   clearTimers();
   const panel = activeInteractPanel();
   if (panel.hidden) {
+    if (!hatMenu.hidden) {
+      hatMenu.hidden = true;
+      hatTrigger.setAttribute('aria-expanded', 'false');
+    }
     applyPanelOffsets();
     panel.hidden = false;
     interactTrigger.setAttribute('aria-expanded', 'true');
     positionPanel(panel, interactTrigger);
+  }
+}
+
+function openHatMenu() {
+  if (hatTrigger.hidden) return;
+  clearTimers();
+  if (hatMenu.hidden) {
+    closeCategoryMenu();
+    interactMenu.hidden = true;
+    customInteractMenu.hidden = true;
+    interactTrigger.setAttribute('aria-expanded', 'false');
+    applyPanelOffsets();
+    hatMenu.hidden = false;
+    hatTrigger.setAttribute('aria-expanded', 'true');
+    positionPanel(hatMenu, hatTrigger);
   }
 }
 
@@ -256,7 +303,7 @@ function openCategoryMenu(category: CategoryId) {
 }
 
 function scheduleCloseSubmenus() {
-  if (interactMenu.hidden && customInteractMenu.hidden) return;
+  if (interactMenu.hidden && customInteractMenu.hidden && hatMenu.hidden) return;
   window.clearTimeout(closeTimer);
   closeTimer = window.setTimeout(closeSubmenus, closeDelayMs);
 }
@@ -280,6 +327,13 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
+function applyHat(hat: unknown) {
+  const current = typeof hat === 'string' ? hat : 'none';
+  for (const item of hatMenu.querySelectorAll<HTMLButtonElement>('[data-hat]')) {
+    item.setAttribute('aria-checked', String(item.dataset.hat === current));
+  }
+}
+
 function applyCharacter(character: Character) {
   document.documentElement.dataset.character = character;
   document.documentElement.dataset.theme = character === '布布' ? 'cool' : 'warm';
@@ -295,18 +349,29 @@ function applyCharacter(character: Character) {
 
 function applyMenuState(state: PetMenuState) {
   currentSelectionVersion = state.selectionVersion ?? 0;
+  // 对方窗口右键：切到互动面板，主菜单整组藏起来；主题跟「右键的是谁」走。
+  peerMode = Boolean(state.peerId);
+  peerMenu.hidden = !peerMode;
+  rootMenu.hidden = peerMode;
+  if (peerMode) {
+    applyCharacter(state.peerCharacter === '布布' ? '布布' : '一二');
+    return;
+  }
   const isBuiltin = state.isBuiltin !== false;
   if (isBuiltin) {
     usingCustomInteract = false;
     hasInteractSubmenu = true;
     interactTrigger.hidden = false;
+    hatTrigger.hidden = false;
     applyCharacter(state.character);
+    applyHat(state.hat);
     if (state.switchLabel) switchCharacter.textContent = state.switchLabel;
     if (state.theme) document.documentElement.dataset.theme = state.theme;
     return;
   }
 
   delete document.documentElement.dataset.character;
+  hatTrigger.hidden = true;
   document.documentElement.dataset.theme = state.theme === 'cool' ? 'cool' : 'warm';
   switchCharacter.textContent = state.switchLabel || '切换搭档';
 
@@ -407,10 +472,12 @@ function refresh(): Promise<void> {
 function opened() {
   closing = false;
   closeSubmenus();
+  // 窗口是复用的：上次关的时候 peerMenu / rootMenu 的 hidden 留着，先藏一帧等 refresh。
+  if (tauri) stage.style.visibility = 'hidden';
   void refresh().then(() => {
     // A hidden button cannot take focus. Don't steal it back from a submenu.
     if (!closing && document.hasFocus() && document.activeElement === document.body) {
-      menuItems(rootMenu)[0]?.focus({ preventScroll: true });
+      menuItems(peerMode ? peerMenu : rootMenu)[0]?.focus({ preventScroll: true });
     }
   }).catch(console.error);
 }
@@ -422,12 +489,27 @@ function dismiss(action?: MenuActionPayload) {
   void tauri?.core.invoke('close_pet_menu', { action: action ?? null }).catch(console.error);
 }
 
+for (const item of peerMenu.querySelectorAll<HTMLButtonElement>('[data-touch]')) {
+  item.addEventListener('click', () => {
+    const kind = item.dataset.touch;
+    if (kind === 'rub' || kind === 'pinch') dismiss({ touchPeer: { kind } });
+  });
+}
 for (const item of rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
   if (item === interactTrigger) {
     item.addEventListener('pointerenter', () => openInteractMenu());
     item.addEventListener('click', event => {
       openInteractMenu();
       if (event.detail === 0) menuItems(activeInteractPanel())[0]?.focus();
+    });
+  } else if (item === hatTrigger) {
+    item.addEventListener('pointerenter', () => openHatMenu());
+    item.addEventListener('click', event => {
+      openHatMenu();
+      if (event.detail === 0) {
+        const checked = hatMenu.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+        (checked ?? menuItems(hatMenu)[0])?.focus();
+      }
     });
   } else {
     item.addEventListener('pointerenter', () => scheduleCloseSubmenus());
@@ -443,6 +525,15 @@ customInteractMenu.addEventListener('pointerenter', () => {
   window.clearTimeout(closeTimer);
   closeTimer = undefined;
 });
+hatMenu.addEventListener('pointerenter', () => {
+  window.clearTimeout(closeTimer);
+  closeTimer = undefined;
+});
+for (const item of hatMenu.querySelectorAll<HTMLButtonElement>('[data-hat]')) {
+  item.addEventListener('click', () => {
+    if (item.dataset.hat) dismiss({ hat: item.dataset.hat });
+  });
+}
 
 for (const trigger of categoryTriggers) {
   const category = trigger.dataset.category as CategoryId | undefined;
@@ -496,6 +587,9 @@ document.addEventListener('keydown', event => {
       } else if (activePanel === interactMenu || activePanel === customInteractMenu) {
         closeSubmenus();
         interactTrigger.focus();
+      } else if (activePanel === hatMenu) {
+        closeSubmenus();
+        hatTrigger.focus();
       } else {
         dismiss();
       }
@@ -505,6 +599,13 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         openInteractMenu();
         menuItems(activeInteractPanel())[0]?.focus();
+        return;
+      }
+      if (active === hatTrigger) {
+        event.preventDefault();
+        openHatMenu();
+        const checked = hatMenu.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+        (checked ?? menuItems(hatMenu)[0])?.focus();
         return;
       }
       if (active?.dataset.category) {
@@ -528,6 +629,12 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         closeSubmenus();
         interactTrigger.focus();
+        return;
+      }
+      if (activePanel === hatMenu) {
+        event.preventDefault();
+        closeSubmenus();
+        hatTrigger.focus();
         return;
       }
       return;
@@ -576,6 +683,10 @@ document.addEventListener('contextmenu', event => {
 const currentWindow = tauri?.window.getCurrentWindow();
 void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
   if (!usingCustomInteract) applyCharacter(payload.character);
+  applyHat(payload.hat);
+}).catch(console.error);
+void currentWindow?.listen('pet-menu-opened', () => {
+  void refresh().catch(console.error);
 }).catch(console.error);
 void currentWindow?.listen<CharacterSelectionSnapshot>('pet-character-selection', () => {
   void refresh().catch(console.error);

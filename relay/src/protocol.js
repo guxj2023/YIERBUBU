@@ -1,0 +1,150 @@
+'use strict';
+
+/**
+ * 陪伴模式的线上协议。桌面端 net.rs 按这份格式收发，改字段前两边一起改。
+ *
+ * 方向  类型          字段
+ * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?}
+ * c→s   state         {character, keyboardLayout, hat?, selection?}
+ * c→s   op            {op}                      协作事件，广播 + 记进状态页
+ *                                                （op / anim / touch / state 四类都会落事件流水）
+ * c→s   anim          {kind, on}
+ * c→s   animOff       {}                        测试入口用：结束当前动作
+ * c→s   touch         {target, kind, x, y, on, to?}
+ * c→s   watch         {}                        状态页订阅快照，不进房间
+ * s→c   peer          {id, nickname, character, keyboardLayout, hat?, selection?}
+ * s→c   peerState     {id, character, keyboardLayout, hat?, selection?}
+ * s→c   peerOp        {id, op}
+ * s→c   peerAnim      {id, kind, on}
+ * s→c   peerTouch     {id, target, kind, x, y, on, to}
+ * s→c   peerBye       {id}
+ * s→c   snapshot      {data}                    给 watch 的
+ *
+ * 不存任何内容：state 只暂存在内存里，给后加入的一方补一次画面；进程重启即清空。
+ */
+
+/** 各字段的长度上限。中继不解释内容，只防单个客户端把内存撑爆。 */
+const LIMITS = {
+  room: 32,
+  id: 64,
+  nickname: 32,
+  character: 8,
+  keyboardLayout: 3,
+  kind: 16,
+  op: 40,
+  hat: 16,
+  // 内置动作名很短，但外部角色包的动作 id 直接作为 anim kind 透传，最长 64 字节。
+  animKind: 64,
+  packId: 64,
+  memberId: 64,
+};
+
+/**
+ * 外部角色包的动作 id：和桌面端 validator.rs 的 is_valid_ident 对齐。
+ * 首字符字母数字，其余可含 `_`/`-`，最长 64 字节。只放行这种安全标识符，
+ * 避免任意字符串被当成动作名广播出去。
+ */
+const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+function isActionId(kind) {
+  return typeof kind === 'string' && ACTION_ID.test(kind);
+}
+
+/** 角色选择（支持外部角色包）：{packId, memberId}。缺省/非法返回 null。 */
+function parseSelection(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.packId !== 'string' || typeof value.memberId !== 'string') return null;
+  const packId = value.packId.slice(0, LIMITS.packId).trim();
+  const memberId = value.memberId.slice(0, LIMITS.memberId).trim();
+  if (!packId || !memberId) return null;
+  return { packId, memberId };
+}
+
+/** 待机动画的中文名。页面渲染「当前：…」和服务端记操作流水共用这一份措辞。 */
+const IDLE_TEXT = {
+  fishing: '在摸鱼',
+  phone: '在偷偷玩手机',
+  tea: '在喝茶',
+  boba: '在喝珍珠奶茶',
+  noodle: '在吃泡面',
+  drumstick: '在啃鸡腿',
+  cheekRub: '在揉脸',
+  whistle: '在吹口哨',
+  nosePick: '在抠鼻子',
+  sleep: '趴着睡',
+  stretch: '在伸懒腰',
+  makeup: '在补妆',
+  entrance: '刚进场',
+  exit: '下班离场',
+};
+
+function clip(value, fallback, max) {
+  return String(value ?? fallback).slice(0, max);
+}
+
+/**
+ * 解析客户端的 hello。返回 null 表示不合法，调用方直接断开。
+ * hello 必须是连接后的第一帧。`room` 为空表示只在线、不进房间。
+ */
+function parseHello(frame) {
+  if (!frame || frame.t !== 'hello') return null;
+  // 只截长度不 trim 的话，'   ' 也能建出一个名字全是空格的房间 —— 工作台上看得到、
+  // 但桌宠那边（客户端会 trim）永远连不进去。
+  // 空房间码是合法的：app 只要开着就连上来，房间只决定要不要协同。
+  const room = (typeof frame.room === 'string' ? frame.room.slice(0, LIMITS.room) : '').trim();
+  return {
+    room,
+    id: clip(frame.id, '', LIMITS.id),
+    nickname: clip(frame.nickname, '对方', LIMITS.nickname),
+    character: clip(frame.character, '一二', LIMITS.character),
+    keyboardLayout: clip(frame.keyboardLayout, '87', LIMITS.keyboardLayout),
+    hat: typeof frame.hat === 'string' ? clip(frame.hat, '', LIMITS.hat) : '',
+    selection: parseSelection(frame.selection),
+  };
+}
+
+/**
+ * 把客户端的 state 帧整理成三份字段 + 一份转发帧：
+ *   character / keyboardLayout / hat —— 要写回成员记录的值
+ *   forward —— 转给同房间其他人的 peerState 帧（JSON 文本）
+ * character 缺省沿用原值；keyboardLayout 只有带了才更新；hat 不带沿用原值、带了就透传。
+ */
+function applyState(frame, member) {
+  const character = clip(frame.character, member.character, LIMITS.character);
+  const keyboardLayout = frame.keyboardLayout
+    ? clip(frame.keyboardLayout, member.keyboardLayout, LIMITS.keyboardLayout)
+    : member.keyboardLayout;
+  const hasHat = typeof frame.hat === 'string';
+  const hat = hasHat ? clip(frame.hat, '', LIMITS.hat) : (member.hat || '');
+  const hasSelection = Boolean(parseSelection(frame.selection));
+  const selection = hasSelection ? parseSelection(frame.selection) : (member.selection || null);
+  const out = { t: 'peerState', id: member.id, character, keyboardLayout };
+  // 帽子和「当前正在演的动作」也要透传：漏掉的话，中途进房间的人永远看到对方是醒着的。
+  if (hasHat) out.hat = hat;
+  if (hasSelection) out.selection = selection;
+  // 长待机状态。显式原样透传 null —— 收端靠它区分「不待机」和「旧版本没这个字段」。
+  if (frame.idle === null) out.idle = null;
+  else if (frame.idle && typeof frame.idle === 'object' && Number.isFinite(frame.idle.elapsedMs)) {
+    out.idle = { elapsedMs: Math.max(0, Math.min(86400000, frame.idle.elapsedMs)) };
+  }
+  if (frame.anim && typeof frame.anim === 'object') {
+    out.anim = {
+      kind: clip(frame.anim.kind, '', LIMITS.animKind),
+      on: frame.anim.on === true,
+      ms: Number.isFinite(frame.anim.ms) ? Math.max(0, Math.min(60000, frame.anim.ms)) : null,
+    };
+    // 已经演了多久：对端用它把姿态进度对齐（睡觉的头越垂越低）。
+    // 上限给一天，够覆盖「睡了很久才有人进来」。
+    if (Number.isFinite(frame.anim.elapsed)) {
+      out.anim.elapsed = Math.max(0, Math.min(86400000, frame.anim.elapsed));
+    }
+  }
+  return { character, keyboardLayout, hat, selection, forward: JSON.stringify(out) };
+}
+
+/** touch 的坐标限制在 ±200，超出或非数字一律记 0。 */
+function clampCoordinate(value) {
+  return Number.isFinite(value) ? Math.max(-200, Math.min(200, value)) : 0;
+}
+
+module.exports = { IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHello, parseSelection };

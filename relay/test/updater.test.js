@@ -1,0 +1,84 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  updaterAliasName,
+  updaterUpstreamName,
+  rewriteUpdaterManifest,
+} = require('../src/updater');
+
+test('产物对外加 .bin 后缀，回源时剥掉；旧的无后缀地址原样透传', () => {
+  const cases = [
+    ['YIERBUBU.app.tar.gz', 'YIERBUBU.app.tar.gz.bin'],
+    ['YIERBUBU.app.tar.gz.sig', 'YIERBUBU.app.tar.gz.sig.bin'],
+    ['YIERBUBU_0.3.0_aarch64.dmg', 'YIERBUBU_0.3.0_aarch64.dmg.bin'],
+    ['YIERBUBU_0.3.0_x64-setup.exe', 'YIERBUBU_0.3.0_x64-setup.exe.bin'],
+  ];
+  for (const [real, alias] of cases) {
+    assert.equal(updaterAliasName(real), alias);
+    assert.equal(updaterUpstreamName(alias), real);
+  }
+  assert.equal(updaterUpstreamName('YIERBUBU.app.tar.gz'), 'YIERBUBU.app.tar.gz');
+  assert.equal(updaterUpstreamName('latest.json'), 'latest.json');
+  // 真实以 .bin 结尾的文件、以及后缀本身，都不能被误剥
+  assert.equal(updaterAliasName('foo.bin'), 'foo.bin');
+  assert.equal(updaterUpstreamName('foo.bin'), 'foo.bin');
+  assert.equal(updaterUpstreamName('.bin'), '.bin');
+});
+
+test('清单里各平台下载地址改写成中继别名地址并带上分享码', () => {
+  const manifest = {
+    version: '0.3.1',
+    notes: 'fix',
+    platforms: {
+      'darwin-aarch64': {
+        signature: 'sig-a',
+        url: 'https://github.com/guxj2023/YIERBUBU/releases/download/v0.3.1/YIERBUBU.app.tar.gz',
+      },
+      'windows-x86_64': {
+        signature: 'sig-w',
+        url: 'https://github.com/guxj2023/YIERBUBU/releases/download/v0.3.1/YIERBUBU_0.3.1_x64-setup.exe',
+      },
+      'darwin-x86_64': { signature: 'sig-x', url: 'not a url' },
+      'linux-x86_64': { signature: 'sig-l' },
+    },
+  };
+  const out = rewriteUpdaterManifest(manifest, 'https://relay.example.com', 'CODE 1');
+  assert.equal(out.version, '0.3.1');
+  assert.equal(
+    out.platforms['darwin-aarch64'].url,
+    'https://relay.example.com/updater/YIERBUBU.app.tar.gz.bin?sharecode=CODE%201',
+  );
+  assert.equal(out.platforms['darwin-aarch64'].signature, 'sig-a');
+  assert.equal(
+    out.platforms['windows-x86_64'].url,
+    'https://relay.example.com/updater/YIERBUBU_0.3.1_x64-setup.exe.bin?sharecode=CODE%201',
+  );
+  assert.equal(out.platforms['darwin-x86_64'].url, 'not a url');
+  assert.equal(out.platforms['linux-x86_64'].url, undefined);
+});
+
+test('没有分享码时不带查询串，没有 origin 时保留原地址', () => {
+  const manifest = {
+    platforms: {
+      'darwin-aarch64': { url: 'https://github.com/o/r/releases/download/v1/YIERBUBU.app.tar.gz' },
+    },
+  };
+  rewriteUpdaterManifest(manifest, 'https://relay.example.com', '');
+  assert.equal(
+    manifest.platforms['darwin-aarch64'].url,
+    'https://relay.example.com/updater/YIERBUBU.app.tar.gz.bin',
+  );
+
+  const untouched = {
+    platforms: {
+      'darwin-aarch64': { url: 'https://github.com/o/r/releases/download/v1/YIERBUBU.app.tar.gz' },
+    },
+  };
+  rewriteUpdaterManifest(untouched, '', 'code');
+  assert.equal(
+    untouched.platforms['darwin-aarch64'].url,
+    'https://github.com/o/r/releases/download/v1/YIERBUBU.app.tar.gz',
+  );
+});

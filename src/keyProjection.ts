@@ -1,4 +1,5 @@
 import { scene } from './bearScene';
+import { SCENE_TOP_PAD, sceneViewHeight } from './sceneView';
 import { resolveDeviceTheme, type DeviceThemeInput } from './characters/deviceTheme';
 import { createKeycapProjection, type KeyboardLayout, type KeyPlacement } from './keyboard';
 
@@ -38,7 +39,7 @@ export function showKeyProjection(
   const origin = document.createElement('span');
   origin.className = 'key-projection-origin';
   origin.style.left = `${center.x / scene.width * 100}%`;
-  origin.style.top = `${center.y / scene.height * 100}%`;
+  origin.style.top = `${(center.y + SCENE_TOP_PAD) / sceneViewHeight * 100}%`;
   origin.style.setProperty('--key-width', String(key.width));
   origin.style.setProperty('--keycap-width', `${width / scene.width * 100}cqw`);
   if (key.code === 'Space') origin.style.setProperty('--keycap-scale', '1.35');

@@ -14,6 +14,12 @@ mod game_mode;
 mod windows_autostart;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+// 陪伴模式的传输层是纯网络逻辑，三个平台都能编译。
+mod net;
+// 对端窗口的建/排/关，和整组拖拽。
+mod peer_windows;
+mod hat;
+mod group_drag;
 mod updater;
 
 fn main() {
@@ -95,10 +101,21 @@ fn main() {
             updater::install_pending_update,
             updater::dismiss_update,
             updater::ignore_current_update_version,
+            updater::quit_app,
             #[cfg(target_os = "linux")]
             linux_presentation::present_pet_frame,
             #[cfg(windows)]
             game_mode::restart_in_game_mode,
+            // 陪伴模式的命令是纯网络逻辑，三个平台都注册 —— net::setup 本来也
+            // 所有平台都会起，设置页「房间」区块在 Linux 上同样能用到。
+            net::commands::get_companion,
+            net::input_report::set_gesture_active,
+            net::commands::join_companion,
+            net::commands::leave_companion,
+            net::commands::set_companion_auto_join,
+            net::commands::send_companion_touch,
+            net::commands::send_companion_anim,
+            net::commands::set_companion_idle,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]
@@ -137,6 +154,9 @@ fn main() {
                     }
                     tauri::WindowEvent::Moved(position) => {
                         desktop::remember_position(window.app_handle(), *position);
+                        // Moved 在拖动中每像素触发一次，每次都重排对方窗口会卡成幻灯片。
+                        // 记下"要重排"，真正做的事交给一个 16ms 的合并定时器。
+                        peer_windows::request_peer_relayout(window.app_handle());
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window.app_handle().exit(0),
                     _ => {}
@@ -157,7 +177,7 @@ fn main() {
             if window.label() == "update" {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
-                        if updater::is_busy(window.app_handle()) {
+                        if updater::blocks_close(window.app_handle()) {
                             api.prevent_close();
                         }
                     }
