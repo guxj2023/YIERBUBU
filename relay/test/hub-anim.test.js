@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { attach } = require('../src/hub');
+const { snapshot } = require('../src/rooms');
 
 /** 假 socket：只需要 hub / rooms 用到的几个成员。 */
 function fakeSocket() {
@@ -80,6 +81,28 @@ test('动作进行中新进房间的人通过 lastAnim 拿到带剩余时长的�
   assert.ok(anim, '新人应收到当前动作');
   assert.equal(anim.on, true);
   assert.ok(anim.ms > 0 && anim.ms <= 5000, 'ms 应为剩余时长');
+});
+
+test('叠叠乐动作：中继认识 headStack，转发给同房间的人并写进快照和事件流水', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  const bob = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  alice.frames();
+  bob.frames();
+
+  alice.emit({ t: 'anim', kind: 'headStack', on: true });
+  const got = bob.frames();
+  const anim = got.find((f) => f.t === 'peerAnim' && f.kind === 'headStack');
+  assert.ok(anim, '应转发 headStack 动作帧');
+  assert.equal(anim.on, true);
+
+  const snap = snapshot(Date.now(), '0.0.0');
+  assert.equal(snap.idleText.headStack, '在玩叠叠乐');
+  const member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
+  assert.equal(member?.idle?.kind, 'headStack');
+  assert.ok(member?.events.some((e) => e.text === '在玩叠叠乐'), '事件流水应使用中文名而不是「未知动作」');
 });
 
 test('外部角色包动作 id 透传，不合法标识符丢帧并记事件', () => {

@@ -9,6 +9,31 @@ export const HATS = [
   ['crown', '皇冠'], ['graduation', '学士帽'], ['santa', '圣诞帽'],
   ['wizard', '魔法帽'], ['magician', '魔术帽'],
 ];
+// 和桌宠 accessories.ts 对齐；id 是协议里传的耳机型号与配色。
+export const HEADPHONE_MODELS = [
+  ['airpodsMax', 'BearPods Max'],
+  ['earPods', 'BearPods'],
+  ['beihaiBear', '北海巨熊'],
+];
+// AirPods Max 配色。
+export const HEADPHONE_COLORS = [
+  ['silver', '银白色'], ['midnight', '午夜黑'], ['starlight', '星光色'],
+  ['blue', '蓝色'], ['purple', '紫色'], ['orange', '橙色'],
+];
+// 北海巨熊配色（BearPods 没有配色）。
+export const BEIHAI_BEAR_COLORS = [
+  ['bear-black', '黑色'], ['bear-pink', '粉色'],
+  ['bear-cat-black', '萌猫版黑色'], ['bear-cat-pink', '萌猫版粉色'],
+];
+export const HEADPHONE_COLORS_BY_MODEL = {
+  airpodsMax: HEADPHONE_COLORS,
+  earPods: [],
+  beihaiBear: BEIHAI_BEAR_COLORS,
+};
+export function headphoneModelLabel(id) {
+  const hit = HEADPHONE_MODELS.find(([key]) => key === id);
+  return hit ? hit[1] : '';
+}
 
 // 各配列在画面上真正画出来的键（code 顺序就是遍历顺序）。
 // 和 YIERBUBU 的 keyboard.ts 对齐；遍历按键时只发这张表里的键。

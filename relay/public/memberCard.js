@@ -1,7 +1,7 @@
 // 真实成员的卡片。房间是容器，这张卡片只是它的一格。
 // 虚拟用户走 peerCard.js —— 那张是带输入框和按钮的控制卡，两者都放进房间的同一个格子。
 
-import { clock, escapeHtml, human } from './shared.js';
+import { clock, escapeHtml, headphoneModelLabel, human } from './shared.js';
 
 /** 事件类别在流水里的标签。 */
 const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
@@ -11,6 +11,11 @@ function headHtml(m, data) {
   const avatarClass = m.character === '布布' ? 'bot-avatar bubu' : 'bot-avatar';
   // 配列号是客户端上报的（服务端只截长度不白名单），进 DOM 前转义。
   const layout = m.keyboardLayout ? escapeHtml(m.keyboardLayout) + '键 · ' : '';
+  const hpModel = m.headphones?.on ? headphoneModelLabel(m.headphones.model) : '';
+  const hp = m.headphones && m.headphones.on
+    ? '戴耳机' + (hpModel ? ' · ' + hpModel : '') + ' · '
+    : '';
+  const music = m.music ? '正在听歌 · ' : '';
   const ip = m.ip
     ? '<span class="ip">' + escapeHtml(m.region ? m.region + ' ' + m.ip : m.ip) + '</span>'
     : '';
@@ -20,7 +25,7 @@ function headHtml(m, data) {
   const idle = m.idle ? escapeHtml((data.idleText || {})[m.idle.kind] || ('动作 ' + m.idle.kind)) : '';
   return '<span class="' + avatarClass + '">' + who + '</span>' +
     '<div class="member-name"><span class="status-dot"></span>' + escapeHtml(m.nickname) + '</div>' +
-    '<div class="member-meta">' + layout + human(m.connectedMs) + ip + '</div>' +
+    '<div class="member-meta">' + layout + hp + music + human(m.connectedMs) + ip + '</div>' +
     '<div class="member-now">' + idle + '</div>';
 }
 

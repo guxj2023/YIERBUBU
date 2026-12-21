@@ -122,6 +122,8 @@ fn main() {
             net::commands::send_companion_touch,
             net::commands::send_companion_anim,
             net::commands::set_companion_idle,
+            net::commands::set_companion_headphones,
+            net::commands::set_companion_music,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]

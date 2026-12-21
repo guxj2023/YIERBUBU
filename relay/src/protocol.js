@@ -4,16 +4,16 @@
  * 陪伴模式的线上协议。桌面端 net.rs 按这份格式收发，改字段前两边一起改。
  *
  * 方向  类型          字段
- * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?}
- * c→s   state         {character, keyboardLayout, hat?, selection?}
+ * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?}
+ * c→s   state         {character, keyboardLayout, hat?, selection?, headphones?, music?}
  * c→s   op            {op}                      协作事件，广播 + 记进状态页
  *                                                （op / anim / touch / state 四类都会落事件流水）
  * c→s   anim          {kind, on}
  * c→s   animOff       {}                        测试入口用：结束当前动作
  * c→s   touch         {target, kind, x, y, on, to?}
  * c→s   watch         {}                        状态页订阅快照，不进房间
- * s→c   peer          {id, nickname, character, keyboardLayout, hat?, selection?}
- * s→c   peerState     {id, character, keyboardLayout, hat?, selection?}
+ * s→c   peer          {id, nickname, character, keyboardLayout, hat?, selection?, headphones?, music?}
+ * s→c   peerState     {id, character, keyboardLayout, hat?, selection?, headphones?, music?}
  * s→c   peerOp        {id, op}
  * s→c   peerAnim      {id, kind, on}
  * s→c   peerTouch     {id, target, kind, x, y, on, to}
@@ -33,6 +33,8 @@ const LIMITS = {
   kind: 16,
   op: 40,
   hat: 16,
+  headphonesColor: 16,
+  headphonesModel: 16,
   // 内置动作名很短，但外部角色包的动作 id 直接作为 anim kind 透传，最长 64 字节。
   animKind: 64,
   packId: 64,
@@ -60,6 +62,21 @@ function parseSelection(value) {
   return { packId, memberId };
 }
 
+/** 耳机状态：{on, color, model}。缺省/非法返回 null（旧客户端不带这个字段）。
+ *  model 是耳机型号（airpodsMax / earPods / beihaiBear），旧客户端不带时为空字符串，
+ *  接收端按默认的 BearPods Max 处理。中继只截长度，不解释型号和色号。 */
+function parseHeadphones(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (typeof value.on !== 'boolean') return null;
+  const color = typeof value.color === 'string'
+    ? value.color.slice(0, LIMITS.headphonesColor).trim()
+    : '';
+  const model = typeof value.model === 'string'
+    ? value.model.slice(0, LIMITS.headphonesModel).trim()
+    : '';
+  return { on: value.on, color, model };
+}
+
 /** 待机动画的中文名。页面渲染「当前：…」和服务端记操作流水共用这一份措辞。 */
 const IDLE_TEXT = {
   fishing: '在摸鱼',
@@ -73,6 +90,7 @@ const IDLE_TEXT = {
   nosePick: '在抠鼻子',
   sleep: '趴着睡',
   stretch: '在伸懒腰',
+  headStack: '在玩叠叠乐',
   makeup: '在补妆',
   entrance: '刚进场',
   exit: '下班离场',
@@ -100,14 +118,16 @@ function parseHello(frame) {
     keyboardLayout: clip(frame.keyboardLayout, '87', LIMITS.keyboardLayout),
     hat: typeof frame.hat === 'string' ? clip(frame.hat, '', LIMITS.hat) : '',
     selection: parseSelection(frame.selection),
+    headphones: parseHeadphones(frame.headphones),
   };
 }
 
 /**
- * 把客户端的 state 帧整理成三份字段 + 一份转发帧：
- *   character / keyboardLayout / hat —— 要写回成员记录的值
+ * 把客户端的 state 帧整理成成员字段 + 一份转发帧：
+ *   character / keyboardLayout / hat / selection / headphones —— 要写回成员记录的值
  *   forward —— 转给同房间其他人的 peerState 帧（JSON 文本）
- * character 缺省沿用原值；keyboardLayout 只有带了才更新；hat 不带沿用原值、带了就透传。
+ * character 缺省沿用原值；keyboardLayout 只有带了才更新；
+ * hat / selection / headphones / music 不带沿用原值、带了就透传。
  */
 function applyState(frame, member) {
   const character = clip(frame.character, member.character, LIMITS.character);
@@ -118,10 +138,18 @@ function applyState(frame, member) {
   const hat = hasHat ? clip(frame.hat, '', LIMITS.hat) : (member.hat || '');
   const hasSelection = Boolean(parseSelection(frame.selection));
   const selection = hasSelection ? parseSelection(frame.selection) : (member.selection || null);
+  const parsedHeadphones = parseHeadphones(frame.headphones);
+  const hasHeadphones = Boolean(parsedHeadphones);
+  const headphones = hasHeadphones ? parsedHeadphones : (member.headphones || null);
+  // 听歌状态（戴着耳机正在放音乐）：不带沿用原值，带了就透传。
+  const hasMusic = typeof frame.music === 'boolean';
+  const music = hasMusic ? frame.music : member.music === true;
   const out = { t: 'peerState', id: member.id, character, keyboardLayout };
   // 帽子和「当前正在演的动作」也要透传：漏掉的话，中途进房间的人永远看到对方是醒着的。
   if (hasHat) out.hat = hat;
   if (hasSelection) out.selection = selection;
+  if (hasHeadphones) out.headphones = headphones;
+  if (hasMusic) out.music = music;
   // 长待机状态。显式原样透传 null —— 收端靠它区分「不待机」和「旧版本没这个字段」。
   if (frame.idle === null) out.idle = null;
   else if (frame.idle && typeof frame.idle === 'object' && Number.isFinite(frame.idle.elapsedMs)) {
@@ -139,7 +167,7 @@ function applyState(frame, member) {
       out.anim.elapsed = Math.max(0, Math.min(86400000, frame.anim.elapsed));
     }
   }
-  return { character, keyboardLayout, hat, selection, forward: JSON.stringify(out) };
+  return { character, keyboardLayout, hat, selection, headphones, music, forward: JSON.stringify(out) };
 }
 
 /** touch 的坐标限制在 ±200，超出或非数字一律记 0。 */
@@ -147,4 +175,6 @@ function clampCoordinate(value) {
   return Number.isFinite(value) ? Math.max(-200, Math.min(200, value)) : 0;
 }
 
-module.exports = { IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHello, parseSelection };
+module.exports = {
+  IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parseSelection,
+};

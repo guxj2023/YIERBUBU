@@ -8,8 +8,71 @@ const els = {
   rooms: document.getElementById('s-rooms'),
   online: document.getElementById('s-online'),
   uptime: document.getElementById('s-uptime'),
+  version: document.getElementById('s-version'),
+  release: document.getElementById('s-release'),
   sub: document.getElementById('sub'),
 };
+
+function pad2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function localStamp(value, withTime) {
+  const d = value ? new Date(value) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  const day = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+  return withTime ? `${day} ${pad2(d.getHours())}:${pad2(d.getMinutes())}` : day;
+}
+
+function showVersion(data) {
+  if (!data.version) return;
+  // startedAt 是 ISO 串；显示本地月日时分，完整值挂在 title 上。
+  const stamp = localStamp(data.startedAt, true);
+  els.version.textContent = '中继 v' + data.version + (stamp ? ' · ' + stamp : '');
+  els.version.title = `中继 v${data.version} · 本次启动 ${data.startedAt || '未知'}`;
+}
+
+function showRelease(data) {
+  const version = data.version;
+  if (version) {
+    const stamp = localStamp(data.pubDate, false);
+    els.release.textContent = '客户端 v' + version + (stamp ? ' · ' + stamp : '');
+    const details = [`最新客户端 v${version}`];
+    if (data.pubDate) details.push(`发布于 ${data.pubDate}`);
+    if (data.minSupportedVersion) details.push(`最低支持 v${data.minSupportedVersion}`);
+    if (Array.isArray(data.platforms) && data.platforms.length) details.push(`平台 ${data.platforms.join(' / ')}`);
+    details.push(`检查于 ${data.checkedAt || '未知'}`);
+    if (data.stale) details.push(`本次检查失败，显示缓存：${data.error || '未知错误'}`);
+    els.release.title = details.join(' · ');
+    els.release.dataset.state = data.stale ? 'stale' : 'ok';
+    return;
+  }
+  els.release.textContent = '客户端 未发布';
+  els.release.title = `GitHub 上还没有 Release · 检查于 ${data.checkedAt || '未知'}`;
+  els.release.dataset.state = 'empty';
+}
+
+function showReleaseError(error) {
+  els.release.textContent = '客户端 读取失败';
+  els.release.title = `读取最新客户端版本失败：${error?.message || error || '未知错误'}`;
+  els.release.dataset.state = 'error';
+}
+
+async function fetchRelease() {
+  try {
+    const res = await fetch('/release?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
+    const data = await res.json();
+    if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+    showRelease(data);
+  } catch (error) {
+    showReleaseError(error);
+  }
+}
+
+function setHint(state, text) {
+  els.sub.dataset.state = state;
+  els.sub.textContent = text;
+}
 
 let live = false;
 /** 快照里的动作文案表变了（第一次收到、或中继升级）时通知测试台。 */
@@ -43,7 +106,8 @@ export function render(data) {
   // 在线 = 所有连着的 app（含没加入房间的）；房间内人数在房间块头上。
   els.online.textContent = data.online ?? data.members;
   els.uptime.textContent = human(data.uptimeMs);
-  els.sub.textContent = live ? '实时' : '轮询';
+  showVersion(data);
+  setHint(live ? 'live' : 'poll', live ? '实时' : '轮询');
   onSnapshotCb?.(data);
 }
 
@@ -52,7 +116,7 @@ async function tick() {
     const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
     render(await res.json());
   } catch {
-    els.sub.textContent = '读取失败';
+    setHint('error', '读取失败');
   }
 }
 
@@ -70,7 +134,7 @@ function watch() {
   };
   socket.onclose = () => {
     live = false;
-    els.sub.textContent = '重连中';
+    setHint('warn', '重连中');
     setTimeout(watch, 3000);
   };
   socket.onerror = () => socket.close();
@@ -78,4 +142,6 @@ function watch() {
 
 tick();
 watch();
+void fetchRelease();
 setInterval(() => { if (!live) tick(); }, 3000);
+setInterval(() => void fetchRelease(), 60000);

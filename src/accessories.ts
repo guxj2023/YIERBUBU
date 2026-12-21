@@ -7,6 +7,17 @@ export type HeadphoneModel = typeof HEADPHONE_MODELS[number]['id'];
 export type OverEarColor = AirPodsMaxColor | BeihaiBearColor;
 export type WornHeadphones = OverEarColor | typeof EARPODS_MODEL_ID | null;
 
+export function isHeadphoneModel(value: unknown): value is HeadphoneModel {
+  return value === BUILTIN_AIRPODS_MAX_ID || value === EARPODS_MODEL_ID || value === BEIHAI_BEAR_MODEL_ID;
+}
+
+/** 某型号下的合法配色：BearPods 没有配色，北海巨熊用另一套色号。 */
+export function resolveHeadphoneColor(model: HeadphoneModel, color: unknown): OverEarColor | null {
+  if (model === EARPODS_MODEL_ID || typeof color !== 'string') return null;
+  if (model === BEIHAI_BEAR_MODEL_ID) return isBeihaiBearColor(color) ? color : null;
+  return isAirPodsMaxColor(color) ? color : null;
+}
+
 export const BUILTIN_HAT_ID = 'hat';
 
 /** 内置帽子的款式（id 与 src/hat/geometry.ts 的 HatId 白名单一致）。 */

@@ -911,6 +911,124 @@ async function checkPetHost(port, baseUrl) {
   });
 }
 
+// Peer window (?peer=1): remote state frames drive everything. Only the
+// desktop IPC, clock and canvas are simulated; observe the real production
+// canvas for music sway, headphone model switches and head stack.
+function installPeerMock() {
+  const calls = [];
+  window.__TAURI__ = {
+    window: {
+      getCurrentWindow: () => ({
+        label: 'peer-remote1',
+        listen: async () => () => {},
+      }),
+    },
+    core: { async invoke(command) {
+      calls.push(command);
+      if (command === 'get_pet_settings') {
+        return {
+          preferences: {
+            character: '一二', devicesFacePet: false, keyProjection: false, opacity: 100, powerSaving: false,
+            accessories: { 'builtin:airpodsMax': { enabled: false } },
+          },
+          sceneTop: 50, musicAvailable: true, inputEnabled: true,
+        };
+      }
+      if (command === 'get_companion') return { peers: [] };
+      return undefined;
+    } },
+  };
+  window.runPeerChecks = async () => {
+    const check = (value, message) => { if (!value) throw new Error(message + ' at ' + now); };
+    let now = 1000;
+    let seq = 0;
+    const tasks = new Map();
+    performance.now = () => now;
+    window.setTimeout = (fn, ms) => {
+      tasks.set(++seq, { at: now + ms, fn });
+      return seq;
+    };
+    window.requestAnimationFrame = fn => setTimeout(() => fn(now), 16);
+    window.cancelAnimationFrame = window.clearTimeout = key => tasks.delete(key);
+    function tick(ms) {
+      const until = now + ms;
+      let count = 0;
+      while (tasks.size) {
+        const [id, job] = [...tasks].sort((a, b) => a[1].at - b[1].at)[0];
+        if (job.at > until) break;
+        check(++count < 20000, 'Timer spin');
+        tasks.delete(id);
+        now = job.at;
+        job.fn();
+      }
+      now = until;
+    }
+    const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+    const canvas = document.querySelector('#bear-scene');
+    const ctx = canvas.getContext('2d');
+    const clear = ctx.clearRect.bind(ctx);
+    const transform = ctx.transform.bind(ctx);
+    const stroke = ctx.stroke.bind(ctx);
+    let matrices = [];
+    let notes = 0;
+    ctx.clearRect = (...args) => {
+      if (args[2] === 600 && args[3] >= 500) matrices = [];
+      clear(...args);
+    };
+    ctx.transform = (...args) => { matrices.push(args); transform(...args); };
+    ctx.stroke = function (...args) {
+      if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') notes++;
+      return stroke.apply(this, args);
+    };
+    const label = () => canvas.getAttribute('aria-label');
+    const state = patch => window.__peer.onState({
+      id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
+    });
+    const wearing = () => check(label() === '一二戴着耳机坐在键盘和鼠标前', 'Expected wearing label, got ' + label());
+
+    // First frame: Beihai Bear + listening -> sway and floating notes.
+    state({ headphones: { on: true, color: 'bear-pink', model: 'beihaiBear' }, music: true });
+    await settle();
+    check(label() === '一二正在听歌', 'Expected listening label, got ' + label());
+    notes = 0;
+    tick(1200);
+    check(notes > 0, 'Peer window did not draw music notes');
+    check(matrices.some(([a, b]) => Math.abs(b) > .01 && a > .9), 'Peer window did not sway to music');
+    check(!calls.includes('set_music_monitor'), 'Peer window must not toggle the main music monitor');
+    check(!calls.includes('set_companion_headphones') && !calls.includes('set_companion_music'),
+      'Peer window must not publish local state');
+
+    // Music stops -> sway fades out and the label returns to wearing.
+    state({ headphones: { on: true, color: 'bear-pink', model: 'beihaiBear' }, music: false });
+    await settle();
+    tick(1200);
+    wearing();
+
+    // Switching model while wearing: take off the old pair, then put on EarPods.
+    state({ headphones: { on: true, color: '', model: 'earPods' }, music: false });
+    await settle();
+    check(label().includes('摘下耳机'), 'Expected take-off when the remote changes model, got ' + label());
+    tick(3400);
+    check(label().includes('戴上耳机'), 'Expected EarPods put-on after model change, got ' + label());
+    tick(3500);
+    wearing();
+
+    // Head stack while wearing EarPods: the visitor knocks them off, then they come back.
+    window.__peer.onAnim({ kind: 'headStack', on: true });
+    await settle();
+    check(label().includes('叠叠乐'), 'Expected headStack label, got ' + label());
+    tick(12000);
+    wearing();
+  };
+}
+
+async function checkPeerWindow(port, baseUrl) {
+  await withPage(port, 600, 550, '(' + installPeerMock.toString() + ')()', async ({ goto, evalJson }) => {
+    await goto(baseUrl + '/index.html?peer=1');
+    await evalJson('return window.runPeerChecks()');
+  });
+}
+
 async function runTests(port, baseUrl) {
   const results = [];
 
@@ -1418,6 +1536,8 @@ async function runTests(port, baseUrl) {
     await evalJson('return window.runPetChecks()');
   });
   results.push('desktop-main-headphone-lifecycle');
+  await checkPeerWindow(port, baseUrl);
+  results.push('desktop-peer-window-upstream-features');
   return results;
 }
 
