@@ -7,6 +7,20 @@ export type HeadphoneModel = typeof HEADPHONE_MODELS[number]['id'];
 export type OverEarColor = AirPodsMaxColor | BeihaiBearColor;
 export type WornHeadphones = OverEarColor | typeof EARPODS_MODEL_ID | null;
 
+export const BUILTIN_HAT_ID = 'hat';
+
+/** 内置帽子的款式（id 与 src/hat/geometry.ts 的 HatId 白名单一致）。 */
+export const BUILTIN_HAT_STYLES: readonly AccessoryVariantSummary[] = Object.freeze([
+  Object.freeze({ id: 'huangdi', label: '皇上帽' }),
+  Object.freeze({ id: 'mian', label: '帝王帽' }),
+  Object.freeze({ id: 'beanie', label: '毛线帽' }),
+  Object.freeze({ id: 'crown', label: '皇冠' }),
+  Object.freeze({ id: 'graduation', label: '学士帽' }),
+  Object.freeze({ id: 'santa', label: '圣诞帽' }),
+  Object.freeze({ id: 'wizard', label: '魔法帽' }),
+  Object.freeze({ id: 'magician', label: '魔术帽' }),
+]);
+
 export type AirPodsMaxColor =
   | 'silver'
   | 'midnight'
@@ -82,6 +96,14 @@ export function builtinAccessoriesFor(character: LegacyCharacterName): readonly 
       models: HEADPHONE_MODELS,
       defaultVariant: defaultAirPodsMaxColorFor(character),
       variants: AIRPODS_MAX_COLORS,
+    }),
+    Object.freeze({
+      id: BUILTIN_HAT_ID,
+      label: '帽子',
+      defaultEnabled: false,
+      defaultVariant: 'huangdi',
+      variantLabel: '款式',
+      variants: BUILTIN_HAT_STYLES,
     }),
   ]);
 }

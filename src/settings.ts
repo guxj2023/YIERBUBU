@@ -5,11 +5,14 @@ import {
   BEIHAI_COLOR_KEY,
   BUILTIN_AIRPODS_MAX_ID,
   EARPODS_MODEL_ID,
+  BUILTIN_HAT_ID,
   accessoryStorageKey,
   builtinAccessoriesFor,
   resolveBeihaiBearColor,
   type SavedAccessoryState,
 } from './accessories';
+import { isHat } from './hat';
+import { initRoomSettings, refreshRoom } from './roomSettings';
 import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './characters/builtin/catalog';
 import { sameCharacterRef } from './characters/catalog';
 import type { AccessorySummary, CharacterRef, MemberSummary, PackSummary } from './characters/types';
@@ -106,6 +109,7 @@ let activeSelectionVersion = 0;
 let packBusy = false;
 let savedAccessories: Record<string, SavedAccessoryState> = {};
 let savedLegacyHeadphones = false;
+let savedLegacyHat = 'none';
 
 function showPackStatus(message: string, tone: 'info' | 'error' = 'info'): void {
   if (!message) {
@@ -184,6 +188,12 @@ function savedAccessoryStateFor(accessory: AccessorySummary): SavedAccessoryStat
   if (activeSelection.packId === BUILTIN_PACK_ID && accessory.id === BUILTIN_AIRPODS_MAX_ID) {
     return { enabled: savedLegacyHeadphones };
   }
+  if (activeSelection.packId === BUILTIN_PACK_ID && accessory.id === BUILTIN_HAT_ID) {
+    // 兼容只有旧 preferences.hat 字段、还没写入配饰表的设置文件。
+    return savedLegacyHat !== 'none'
+      ? { enabled: true, variant: savedLegacyHat }
+      : { enabled: false };
+  }
   return { enabled: accessory.defaultEnabled === true };
 }
 
@@ -194,18 +204,35 @@ function commitAccessoryChange(
   explicitVariant?: string,
 ): void {
   const key = accessoryStorageKey(activeSelection.packId, activeSelection.memberId, accessoryId);
-  const update = {
+  const prev = savedAccessories[key];
+  const isBuiltinHat = activeSelection.packId === BUILTIN_PACK_ID && accessoryId === BUILTIN_HAT_ID;
+  const variant = explicitVariant
+    ?? prev?.variant
+    ?? (isBuiltinHat && enabled ? 'huangdi' : undefined);
+  const update: Partial<SavedAccessoryState> = {
     enabled,
     ...(explicitModel !== undefined ? { model: explicitModel } : {}),
-    ...(explicitVariant !== undefined ? { variant: explicitVariant } : {}),
+    ...(variant !== undefined ? { variant } : {}),
   };
   savedAccessories = { ...savedAccessories, [key]: { ...savedAccessories[key], ...update } };
   if (activeSelection.packId === BUILTIN_PACK_ID && accessoryId === BUILTIN_AIRPODS_MAX_ID) {
     savedLegacyHeadphones = enabled;
   }
+  if (isBuiltinHat) {
+    savedLegacyHat = enabled ? (variant ?? 'huangdi') : 'none';
+  }
+  const sentVariant = explicitVariant ?? (isBuiltinHat && enabled ? variant : undefined);
   renderAppearanceAccessories();
   saving = saving.then(async () => {
-    await savePreference({ kind: 'accessory', value: { accessoryId, ...update } });
+    await savePreference({
+      kind: 'accessory',
+      value: {
+        accessoryId,
+        enabled,
+        ...(explicitModel !== undefined ? { model: explicitModel } : {}),
+        ...(sentVariant !== undefined ? { variant: sentVariant } : {}),
+      },
+    });
   });
 }
 
@@ -272,9 +299,10 @@ function renderAppearanceAccessories(): void {
       }
 
       if (variants.length > 0) {
+        const variantLabel = acc.variantLabel ?? '颜色';
         const variantRow = document.createElement('label');
         variantRow.className = 'switch-row';
-        variantRow.append(document.createTextNode('颜色'));
+        variantRow.append(document.createTextNode(variantLabel));
 
         const controlWrap = document.createElement('span');
         controlWrap.className = 'accessory-select-wrap';
@@ -289,7 +317,7 @@ function renderAppearanceAccessories(): void {
 
         const select = document.createElement('select');
         select.dataset.accessoryVariant = acc.id;
-        select.setAttribute('aria-label', `${acc.label}颜色`);
+        select.setAttribute('aria-label', `${acc.label}${variantLabel}`);
         for (const v of variants) {
           const opt = document.createElement('option');
           opt.value = v.id;
@@ -572,6 +600,7 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
   }
   savedLegacyHeadphones = preferences.headphones === true;
+  savedLegacyHat = isHat(preferences.hat) ? preferences.hat : 'none';
   savedAccessories = { ...(preferences.accessories ?? {}) };
   renderAppearanceAccessories();
   savedRestReminder = preferences.restReminder ?? defaultRestReminder;
@@ -613,6 +642,7 @@ async function loadSettings(): Promise<void> {
     syncBuiltinRadios();
     displayAutostart(autostart, autostartGameModeEnabled);
     displayMacosInput(macosInput);
+    void refreshRoom();
     gameMode.hidden = gameModeEnabled === undefined;
     gameModeAction.hidden = gameModeEnabled === true;
     gameModeActive.hidden = gameModeEnabled !== true;
@@ -838,6 +868,7 @@ form.addEventListener('change', (event) => {
 
 void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', ({ payload }) => {
   savedLegacyHeadphones = payload.headphones === true;
+  savedLegacyHat = isHat(payload.hat) ? payload.hat : 'none';
   savedAccessories = { ...(payload.accessories ?? {}) };
   renderAppearanceAccessories();
 }).catch(console.error);
@@ -851,3 +882,5 @@ void tauri?.window.getCurrentWindow().listen<CharacterSelectionSnapshot>('pet-ch
 }).catch(console.error);
 
 void loadSettings();
+
+initRoomSettings();

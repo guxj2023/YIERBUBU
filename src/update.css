@@ -36,6 +36,15 @@ main {
   font-variant-numeric: tabular-nums;
 }
 
+.forced-notice {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #fbe9e6;
+  color: #9c322e;
+  font-size: 13px;
+}
+
 .notes-box {
   flex: 1;
   min-height: 92px;

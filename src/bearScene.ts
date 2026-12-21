@@ -67,6 +67,11 @@ export interface HeadHitArea {
   path: Path2D;
   cheek?: Path2D;
   transform: DOMMatrix;
+  /**
+   * 帽子专用的头部锚点（头部局部 → 画布像素）。动作把头部镜像/倾斜绘制、或命中区用了
+   * 简化轮廓时，单独给出帽子该用的真实头形和朝向；缺省时帽子直接复用 path/transform。
+   */
+  hatSpace?: { path: Path2D; transform: DOMMatrix };
 }
 
 interface HeadPaths {
@@ -1121,8 +1126,11 @@ export function drawBearScene(
   const sleep = deskIdle?.kind === 'sleep' ? deskIdle.pose : null;
   const nosePick = deskIdle?.kind === 'nosePick' ? deskIdle.pose : null;
   const idleBusy = phone ? phone.pawBlend : tea ? tea.armReach : boba ? boba.armReach : noodle ? noodle.armReach : drumstick ? drumstick.armReach : sleep ? sleep.pawFold : 0;
+  // 揉头时左手也不画：那只手在头上，再画一只握键盘/鼠标的就是三只手。
+  // 右手保留 —— 用左手揉，右手还能敲。捏脸走独立帧（drawCheekPinchFrame），不经过这里。
   const pawFree = 1 - idleBusy;
-  const leftReach = smoothStep(leftMotion?.swing ?? 0) * pawFree;
+  const leftFree = pawFree * (1 - rub.amount);
+  const leftReach = smoothStep(leftMotion?.swing ?? 0) * leftFree;
   // 抠鼻的爪子收回来时，画面右侧的爪子才逐渐接过按键。
   const rightReach = smoothStep(rightMotion?.swing ?? 0) * pawFree * (1 - (nosePick?.lift ?? 0));
   const mouseReach = leftReach * (leftMotion?.mouseGrip ?? 0);

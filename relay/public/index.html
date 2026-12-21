@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>桌宠中继工作台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"></span>桌宠中继</div>
+    <div class="stats">
+      <span>房间 <b id="s-rooms">0</b></span>
+      <span>在线 <b id="s-online">0</b></span>
+      <span>虚拟 <b id="s-bots">0</b></span>
+      <span>运行 <b id="s-uptime">-</b></span>
+    </div>
+  </header>
+  <div class="workspace">
+    <main class="panel main">
+      <div class="panel-head">
+        <h2>房间</h2>
+        <span class="hint" id="sub">正在连接</span>
+        <div class="tools tester-head">
+          <div class="add-menu">
+            <button id="t-add" class="primary" title="选择或新建房间">＋ 房间</button>
+            <div class="add-menu-pop" id="add-pop" hidden>
+              <div class="pop-title">选择已有房间</div>
+              <!-- 中继上的房间 + 这次已经加过的房间，都在这里选 -->
+              <div class="room-list" id="room-list"></div>
+              <div class="pop-title">或新建</div>
+              <div class="room-new">
+                <input id="room-new-name" placeholder="房间码" maxlength="32" aria-label="新房间码">
+                <button id="room-new-ok">创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="panel-body" id="t-rooms"></div>
+    </main>
+  </div>
+</div>
+<template id="tpl-empty">
+  <div class="empty">
+    <div class="empty-mark">＋</div>
+    <p>还没有房间</p>
+    <p class="empty-sub">选一个中继上已有的房间，或新建一个；真实用户和虚拟用户都在房间下面</p>
+    <div class="empty-actions">
+      <button class="primary" id="t-empty-add">选择或新建房间</button>
+    </div>
+  </div>
+</template>
+<template id="tpl-room">
+  <section class="room-block">
+    <header class="room-block-head">
+      <span class="room-block-name"></span>
+      <span class="room-block-count"></span>
+      <div class="room-block-actions">
+        <button type="button" data-add="bot">＋ 测试员</button>
+        <button type="button" data-add="mirror">＋ 镜像</button>
+        <button type="button" class="room-remove" title="从这个工作台移除" aria-label="从这个工作台移除">×</button>
+      </div>
+    </header>
+    <!-- 房间是容器：真实成员（只读）和虚拟用户（可操作）都在同一个格子里 -->
+    <div class="room-block-body">
+      <div class="room-block-people"></div>
+      <div class="room-block-bots"></div>
+    </div>
+  </section>
+</template>
+<script type="module" src="/status.js"></script>
+<script type="module" src="/tester.js"></script>
+</body>
+</html>

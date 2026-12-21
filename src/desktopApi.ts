@@ -5,6 +5,8 @@ import type { VectorPackData } from './characters/vector/schema';
 import type { KeyboardLayout } from './keyboard';
 
 interface PetWindow {
+  /** 窗口标签。陪伴模式下每个对端一个窗口，形如 peer-<id>。 */
+  label: string;
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
 }
 
@@ -35,6 +37,8 @@ export interface PetPreferences {
   keyboardLayout: KeyboardLayout;
   updateMode: UpdateMode;
   restReminder: RestReminderPreferences;
+  /** 帽子 ID。白名单在 hat.ts，这里只保证类型。 */
+  hat: string;
 }
 
 export interface AccessoryPreferenceChange {
@@ -120,6 +124,17 @@ export interface PetSettings {
   linuxInput?: LinuxInputStatus;
 }
 
+/** 宿主启动时读到的低功耗状态；监听可能先于引擎创建到达。 */
+export interface LowPowerState {
+  value?: boolean;
+  seen: boolean;
+}
+
+export interface StartupState {
+  settings: PetSettings | null;
+  lowPower: LowPowerState;
+}
+
 export type ManualCheckResult =
   | { status: 'upToDate' }
   | { status: 'available'; version: string }
@@ -132,6 +147,7 @@ export interface UpdatePromptState {
   version: string;
   notes: string;
   allowIgnoreVersion: boolean;
+  forced: boolean;
   phase: UpdatePhase;
   downloaded: number;
   total: number | null;
