@@ -10,7 +10,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use crate::desktop::{self, Desktop, UpdateMode};
 
 pub const RELAY_MANIFEST_URL: &str =
-    "https://wbapp-czqon3lr57tonx3oqvkxdd.apps.workbuddy.host/updater/latest.json?sharecode=N5J3AQJH6A";
+    "https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT";
 pub const GITHUB_MANIFEST_URL: &str =
     "https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json";
 

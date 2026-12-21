@@ -20,6 +20,41 @@ function updaterUpstreamName(name) {
   return ARTIFACT_SUFFIX.test(base) ? base : name;
 }
 
+const DEFAULT_PUBLIC_ORIGIN = 'https://pet-companion-relay.app.workbuddy.host';
+
+function isLoopbackHost(host) {
+  const normalized = host.toLowerCase();
+  return normalized === 'localhost'
+    || normalized.startsWith('localhost:')
+    || normalized.startsWith('127.')
+    || normalized === '0.0.0.0'
+    || normalized.startsWith('0.0.0.0:')
+    || normalized === '[::1]'
+    || normalized.startsWith('[::1]:')
+    || normalized === '::1';
+}
+
+/**
+ * 当前请求对外的中继 origin。
+ *
+ * WorkBuddy 网关会把 x-forwarded-host 写成 127.0.0.1，如果直接信任它，
+ * 更新清单里的下载地址就会变成 https://127.0.0.1/updater/...，客户端根本下不动。
+ * 优先取非回环的 Host / X-Forwarded-Host；都不可用时用公开网关地址兜底，
+ * 也允许用 RELAY_PUBLIC_ORIGIN 显式覆盖。
+ */
+function requestOrigin(req, env = process.env) {
+  const configured = String(env.RELAY_PUBLIC_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (configured) return configured;
+
+  const headers = req && req.headers ? req.headers : {};
+  const candidates = [headers['x-forwarded-host'], headers.host]
+    .flatMap((value) => String(value || '').split(','))
+    .map((value) => value.trim())
+    .filter(Boolean);
+  const host = candidates.find((candidate) => !isLoopbackHost(candidate));
+  return host ? `https://${host}` : DEFAULT_PUBLIC_ORIGIN;
+}
+
 /**
  * 把 GitHub Release 的 latest.json 里各平台下载地址改写成中继自己的地址
  * `${origin}/updater/<别名文件名>?sharecode=...`，原地修改并返回 manifest。
@@ -42,4 +77,9 @@ function rewriteUpdaterManifest(manifest, origin, sharecode) {
   return manifest;
 }
 
-module.exports = { updaterAliasName, updaterUpstreamName, rewriteUpdaterManifest };
+module.exports = {
+  updaterAliasName,
+  updaterUpstreamName,
+  requestOrigin,
+  rewriteUpdaterManifest,
+};

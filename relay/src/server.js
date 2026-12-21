@@ -19,7 +19,7 @@ const { IP2Region } = require('ip2region/node');
 
 const { attach } = require('./hub');
 const { memberCount, onlineCount, rooms, snapshot } = require('./rooms');
-const { rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
+const { requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
 const { createReleaseProbe } = require('./release');
 const { version: packageVersion } = require('../package.json');
 
@@ -118,11 +118,6 @@ function serveUpdaterFile(req, res, file) {
   }
   res.writeHead(200, headers);
   fs.createReadStream(file).pipe(res);
-}
-
-function requestOrigin(req) {
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
-  return host ? `https://${host}` : '';
 }
 
 async function fetchGithubUpdater(url, timeoutMs) {
