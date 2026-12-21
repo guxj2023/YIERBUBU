@@ -81,6 +81,7 @@ test('动作进行中新进房间的人通过 lastAnim 拿到带剩余时长的�
   assert.ok(anim, '新人应收到当前动作');
   assert.equal(anim.on, true);
   assert.ok(anim.ms > 0 && anim.ms <= 5000, 'ms 应为剩余时长');
+  assert.ok(anim.elapsed >= 0 && anim.elapsed <= 5000, 'elapsed 应为已演时长，供接端对齐进度');
 });
 
 test('叠叠乐动作：中继认识 headStack，转发给同房间的人并写进快照和事件流水', () => {
@@ -103,6 +104,28 @@ test('叠叠乐动作：中继认识 headStack，转发给同房间的人并写�
   const member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
   assert.equal(member?.idle?.kind, 'headStack');
   assert.ok(member?.events.some((e) => e.text === '在玩叠叠乐'), '事件流水应使用中文名而不是「未知动作」');
+});
+
+test('对对方触发的动作只定向投给目标，不广播，也不把发起方记成在演', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  const bob = connect(fakeSocket());
+  const charlie = connect(fakeSocket());
+  for (const [socket, id] of [[alice, 'alice'], [bob, 'bob'], [charlie, 'charlie']]) {
+    socket.emit({ t: 'hello', room, id, nickname: id, character: '一二', keyboardLayout: '87' });
+  }
+  alice.frames(); bob.frames(); charlie.frames();
+
+  alice.emit({ t: 'anim', kind: 'headStack', on: true, ms: null, to: 'bob', target: 'peer' });
+  const got = bob.frames().find((f) => f.t === 'peerAnim' && f.kind === 'headStack');
+  assert.ok(got, '目标应收到定向动作');
+  assert.equal(got.target, 'peer', '帧里要带 target=peer，接收端据此投给主窗');
+  assert.equal(got.on, true);
+  assert.equal(got.ms, null);
+  assert.ok(!charlie.frames().some((f) => f.t === 'peerAnim'), '其他成员不应收到');
+  const snap = snapshot(Date.now(), '0.0.0');
+  const member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
+  assert.equal(member?.idle ?? null, null, '发起方自己不算在演');
 });
 
 test('外部角色包动作 id 透传，不合法标识符丢帧并记事件', () => {

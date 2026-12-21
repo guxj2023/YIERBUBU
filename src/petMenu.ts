@@ -8,7 +8,7 @@ interface PetMenuState {
   character: Character;
   /** 当前戴的帽子（hat.ts 白名单里的 ID；未知值按不戴处理）。 */
   hat?: string | null;
-  /** 非空 = 从对方窗口打开的，只显示揉头 / 捏脸。 */
+  /** 非空 = 从对方窗口打开的，只显示互动（揉头 / 捏脸 / 叠叠乐）。 */
   peerId?: string | null;
   /** 那个对端的角色。菜单主题跟它走。 */
   peerCharacter?: string | null;
@@ -27,7 +27,7 @@ type MenuActionPayload =
   | { interact: string }
   | { interactAction: { actionId: string; selectionVersion: number } }
   | { hat: string }
-  | { touchPeer: { kind: 'rub' | 'pinch' } };
+  | { touchPeer: { kind: 'rub' | 'pinch' | 'headStack' } };
 type CategoryId = 'eat' | 'drink' | 'do';
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
@@ -492,7 +492,7 @@ function dismiss(action?: MenuActionPayload) {
 for (const item of peerMenu.querySelectorAll<HTMLButtonElement>('[data-touch]')) {
   item.addEventListener('click', () => {
     const kind = item.dataset.touch;
-    if (kind === 'rub' || kind === 'pinch') dismiss({ touchPeer: { kind } });
+    if (kind === 'rub' || kind === 'pinch' || kind === 'headStack') dismiss({ touchPeer: { kind } });
   });
 }
 for (const item of rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {

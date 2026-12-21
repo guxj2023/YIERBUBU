@@ -260,17 +260,19 @@ impl Hub {
 
     /// 记一帧动作。返回 true 表示和上一次不一样（需要推给窗口）。
     /// state 帧里也会带当前动作，每帧 state 都推一次会把正在演的动作打断重来。
+    /// 比较只看 kind + on：同一个动作的后续 state 只更新 elapsed / 剩余 ms 快照，
+    /// 不是新动作，推过去会被对端当成又一次 on（叠叠乐的转头就被打断了）。
     fn note_anim_if_changed(&self, id: &str, frame: &serde_json::Value) -> bool {
-        let text = frame.to_string();
         let mut peers = self.peers.lock().unwrap();
         let Some(peer) = peers.iter_mut().find(|p| p.id == id) else {
             return false;
         };
-        if peer.anim.as_deref() == Some(text.as_str()) {
-            return false;
-        }
-        peer.anim = Some(text);
-        true
+        let same = peer.anim.as_deref()
+            .and_then(|old| serde_json::from_str::<serde_json::Value>(old).ok())
+            .map(|old| old.get("kind") == frame.get("kind") && old.get("on") == frame.get("on"))
+            .unwrap_or(false);
+        peer.anim = Some(frame.to_string());
+        !same
     }
 
     fn note_anim(&self, id: &str, frame: &serde_json::Value) {
@@ -472,6 +474,20 @@ impl Hub {
         // 动作结束后新进房间的人会看到对端永远停在这个动作上。
         crate::net::broadcast_state(app);
         result
+    }
+
+    /// 对方窗口右键菜单触发的动作（叠叠乐）：只定向发给对方一人，让他的主窗像本机
+    /// 触发一样演并广播 anim（发起方的对方窗口就靠那条广播同步画面）。
+    /// 不记 my_anim、不广播 state —— 发起方自己的主窗并没有在演，别让中途进来的人补帧。
+    fn send_peer_action(&self, kind: &str, to: &str) -> Result<(), String> {
+        self.send_frame(json!({
+            "t": "anim",
+            "kind": kind,
+            "on": true,
+            "ms": null,
+            "to": to,
+            "target": "peer",
+        }))
     }
 
     /// 揉头/捏脸。坐标是**相对桌宠的场景坐标**（600×500 那套），
