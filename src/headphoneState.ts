@@ -167,6 +167,20 @@ export class HeadphoneController {
     return false;
   }
 
+  // 对方窗口首帧直接到位：不走戴/摘过渡。型号和配色必须同时落到 active 上，
+  // 否则 frameState() 会继续按旧型号（默认 Max）绘制。
+  snapTo(enabled: boolean, model: HeadphoneModel, color: OverEarColor | null): void {
+    this.desired = enabled;
+    this.configuredModel = model;
+    this.configuredColor = color;
+    this.activeModel = model;
+    this.activeColor = color;
+    this.phase = enabled ? 'wearing' : 'off';
+    this.progress = enabled ? 1 : 0;
+    this.pending = null;
+    this.pausedForBlocker = false;
+  }
+
   // 切换到外部矢量角色包等场景时重置过渡态。
   resetToOff(keepDesired = true): void {
     if (!keepDesired) this.desired = false;

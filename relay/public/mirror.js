@@ -80,6 +80,14 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
           keyboardLayout: m.keyboardLayout,
           nickname: m.nickname,
           hat: typeof m.hat === 'string' ? m.hat : '',
+          headphones: m.headphones && typeof m.headphones === 'object'
+            ? {
+              on: m.headphones.on === true,
+              color: typeof m.headphones.color === 'string' ? m.headphones.color : '',
+              model: typeof m.headphones.model === 'string' ? m.headphones.model : '',
+            }
+            : null,
+          music: m.music === true,
         });
       }
       const options = ['<option value="">（选一个人）</option>']
@@ -121,6 +129,8 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
           character: rest.character,
           keyboardLayout: rest.keyboardLayout,
           ...(typeof rest.hat === 'string' ? { hat: rest.hat } : {}),
+          ...(rest.headphones && typeof rest.headphones === 'object' ? { headphones: rest.headphones } : {}),
+          ...(typeof rest.music === 'boolean' ? { music: rest.music } : {}),
         });
       }
       peer.send({ t, ...rest });
@@ -144,6 +154,8 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
         character: who.character,
         keyboardLayout: who.keyboardLayout,
         hat: who.hat || '',
+        ...(who.headphones ? { headphones: who.headphones } : {}),
+        music: who.music === true,
       });
       if (peer.connected()) peer.sendState();
     }

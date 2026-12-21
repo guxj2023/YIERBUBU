@@ -68,12 +68,12 @@ const KEY_OPS = [
 const CHARACTER_ONLY = { makeup: '一二', nosePick: '布布' };
 const BUTTON_LABEL = {
   noodle: '吃泡面', drumstick: '吃鸡腿', tea: '喝茶', boba: '奶茶', fishing: '摸鱼',
-  stretch: '伸懒腰', sleep: '睡觉', phone: '玩手机', whistle: '吹口哨',
+  stretch: '伸懒腰', headStack: '叠叠乐', sleep: '睡觉', phone: '玩手机', whistle: '吹口哨',
 };
 // 中继认识的动作 = 状态页快照里的 idleText。不手写列表 —— 上游加动作时
 // 这里会漏（cheekRub 漏过一次）。第一次拿到快照前先空着。
 let ANIMS = [];
-const ANIM_ORDER = ['noodle', 'drumstick', 'cheekRub', 'tea', 'boba', 'fishing', 'stretch', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
+const ANIM_ORDER = ['noodle', 'drumstick', 'cheekRub', 'tea', 'boba', 'fishing', 'stretch', 'headStack', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
 /** 动作种类 → 中文名，随 ANIMS 一起重建。 */
 const ANIM_LABELS = new Map();
 
@@ -105,6 +105,8 @@ const ANIM_DURATIONS = {
   // drumstick: 入场 1350 + 咀嚼 320×13 + 退场 780
   drumstick: 6290,
   tea: 7450, boba: 7350, fishing: 6000, stretch: 4700,
+  // headStack: 叠叠乐固定 4400ms（headStackMotion.ts 的 headStackDurationMs）
+  headStack: 4400,
   sleep: 3250, phone: 2300, whistle: 3980, makeup: 3560, nosePick: 5170,
 };
 
@@ -198,6 +200,8 @@ function paintRoomCount(room) {
   if (people) parts.push(`${people} 真实`);
   if (cards) parts.push(`${cards} 虚拟${live ? `（${live} 在线）` : ''}`);
   room.countEl.textContent = parts.length ? parts.join(' · ') : '空房间';
+  if (room.peopleCountEl) room.peopleCountEl.textContent = people ? String(people) : '';
+  if (room.botsCountEl) room.botsCountEl.textContent = cards ? String(cards) : '';
 }
 
 /** 房间和「在线 · 未加入」都没有时，放回引导。 */
@@ -232,6 +236,8 @@ function createRoom(name, { auto = false } = {}) {
     peopleEl: el.querySelector('.room-block-people'),
     listEl: el.querySelector('.room-block-bots'),
     countEl: el.querySelector('.room-block-count'),
+    peopleCountEl: el.querySelector('.zone-people .zone-count'),
+    botsCountEl: el.querySelector('.zone-bots .zone-count'),
     bots: new Map(),
     people: new Map(),
     auto,
@@ -603,6 +609,8 @@ function createRunner(card, { send, connected, layout }) {
       progress.querySelector('.run-label').textContent = describe(active.frames[index]);
       progress.querySelector('.run-count').textContent =
         done + ' / ' + active.frames.length + (paused ? ' · 已暂停' : '');
+      // 底部进度条只读这个比例，CSS 用 scaleX 填。
+      progress.style.setProperty('--run-progress', String(active.frames.length ? done / active.frames.length : 0));
     }
   }
 

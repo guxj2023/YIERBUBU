@@ -127,6 +127,8 @@ impl Default for RestReminder {
 }
 
 const BUILTIN_AIRPODS_MAX_ID: &str = "airpodsMax";
+const EARPODS_MODEL_ID: &str = "earPods";
+const BEIHAI_BEAR_MODEL_ID: &str = "beihaiBear";
 const BUILTIN_HAT_ID: &str = "hat";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -221,6 +223,31 @@ impl Preferences {
             .get(&format!("builtin:{BUILTIN_HAT_ID}"))
             .map_or(self.hat, builtin_hat_from_accessory)
     }
+}
+
+/// 耳机偏好 → (是否戴上, 配色, 型号)，和前端 accessories.ts 的 headphonePreference 对齐：
+/// 总开关、型号和 Max 配色存在 `builtin:airpodsMax`，北海巨熊的颜色单独记在
+/// `builtin:beihaiBear`；未知型号回退到 BearPods Max。
+fn headphone_preference(prefs: &Preferences) -> (bool, String, String) {
+    let saved = prefs
+        .accessories
+        .get(&format!("builtin:{BUILTIN_AIRPODS_MAX_ID}"));
+    let model = saved
+        .and_then(|state| state.model.as_deref())
+        .filter(|model| {
+            matches!(*model, BUILTIN_AIRPODS_MAX_ID | EARPODS_MODEL_ID | BEIHAI_BEAR_MODEL_ID)
+        })
+        .unwrap_or(BUILTIN_AIRPODS_MAX_ID);
+    let on = saved.map(|state| state.enabled).unwrap_or(prefs.headphones);
+    let color = if model == BEIHAI_BEAR_MODEL_ID {
+        prefs
+            .accessories
+            .get(&format!("builtin:{BEIHAI_BEAR_MODEL_ID}"))
+            .and_then(|state| state.variant.clone())
+    } else {
+        saved.and_then(|state| state.variant.clone())
+    };
+    (on, color.unwrap_or_default(), model.to_owned())
 }
 
 /// 把帽子写入配饰表并同步旧 `hat` 字段；关闭时保留已选款式方便再次戴上。
@@ -654,6 +681,14 @@ impl Desktop {
             .effective_hat()
             .as_str()
             .to_owned()
+    }
+
+    /// 当前耳机佩戴偏好（是否戴上 + 配色 + 型号），给陪伴协议当初始值。
+    /// 实际可见状态（待机/退场时会先摘下）由主窗耳机状态机通过
+    /// `set_companion_headphones` 上报，这里只在前端还没上报时兜底。
+    pub fn headphones(&self) -> (bool, String, String) {
+        let file = self.file.lock().unwrap();
+        headphone_preference(&file.saved.preferences)
     }
 
     /// 给对方窗口建窗用：宽高（按本机缩放）、置顶、桌宠当前是否可见。
@@ -3878,6 +3913,40 @@ mod tests {
             let window_y = saved_y - top_pixels(height);
             assert_eq!(window_y + height, saved_y + height - pad);
         }
+    }
+
+    #[test]
+    fn headphone_preference_reads_model_and_beihai_color() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"beihaiBear","variant":"blue"},"builtin:beihaiBear":{"enabled":false,"variant":"bear-pink"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (true, "bear-pink".into(), "beihaiBear".into())
+        );
+
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"earPods"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(headphone_preference(&prefs), (true, String::new(), "earPods".into()));
+
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"bogus","variant":"orange"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (true, "orange".into(), "airpodsMax".into())
+        );
+
+        // 旧配置只有 headphones 开关：没戴耳机、默认 Max。
+        let prefs: Preferences = serde_json::from_str(r#"{"headphones":false}"#).unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (false, String::new(), "airpodsMax".into())
+        );
     }
 
     #[test]
