@@ -19,7 +19,7 @@ const { IP2Region } = require('ip2region/node');
 
 const { attach } = require('./hub');
 const { memberCount, onlineCount, rooms, snapshot } = require('./rooms');
-const { requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
+const { manifestSharecode, requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
 const { createReleaseProbe } = require('./release');
 const { version: packageVersion } = require('../package.json');
 
@@ -161,7 +161,8 @@ async function proxyUpdaterManifest(req, res) {
     return;
   }
   const origin = requestOrigin(req);
-  const sharecode = new URL(req.url, 'https://placeholder').searchParams.get('sharecode') || '';
+  // 网关转发时通常不带 sharecode，回退逻辑见 manifestSharecode（否则下载地址被网关 403）。
+  const sharecode = manifestSharecode(req);
   rewriteUpdaterManifest(manifest, origin, sharecode);
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(manifest));

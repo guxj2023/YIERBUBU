@@ -55,6 +55,18 @@ function requestOrigin(req, env = process.env) {
   return host ? `https://${host}` : DEFAULT_PUBLIC_ORIGIN;
 }
 
+const DEFAULT_SHARE_CODE = 'VCYXUQH3BT';
+
+/**
+ * 清单下载地址里要带的分享码：优先取请求 query，其次 RELAY_SHARE_CODE。
+ * WorkBuddy 网关校验完分享码后会把 query 剥掉再转发，req.url 里通常拿不到，
+ * 所以必须有回退 —— 否则客户端下更新包时会被网关 403。
+ */
+function manifestSharecode(req, env = process.env) {
+  const fromReq = new URL((req && req.url) || '', 'https://placeholder').searchParams.get('sharecode') || '';
+  return fromReq || String(env.RELAY_SHARE_CODE || '').trim() || DEFAULT_SHARE_CODE;
+}
+
 /**
  * 把 GitHub Release 的 latest.json 里各平台下载地址改写成中继自己的地址
  * `${origin}/updater/<别名文件名>?sharecode=...`，原地修改并返回 manifest。
@@ -81,5 +93,6 @@ module.exports = {
   updaterAliasName,
   updaterUpstreamName,
   requestOrigin,
+  manifestSharecode,
   rewriteUpdaterManifest,
 };

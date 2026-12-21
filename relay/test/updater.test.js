@@ -6,6 +6,7 @@ const {
   updaterAliasName,
   updaterUpstreamName,
   requestOrigin,
+  manifestSharecode,
   rewriteUpdaterManifest,
 } = require('../src/updater');
 
@@ -101,4 +102,11 @@ test('请求 origin 忽略网关写入的回环地址，回退到公开域名或
     requestOrigin({ headers: { host: '127.0.0.1:3000' } }, { RELAY_PUBLIC_ORIGIN: 'https://relay.example.com/' }),
     'https://relay.example.com',
   );
+});
+
+test('清单分享码：网关剥掉 query 时回退到默认分享码，可用 RELAY_SHARE_CODE 覆盖', () => {
+  assert.equal(manifestSharecode({ url: '/updater/latest.json' }, {}), 'VCYXUQH3BT');
+  assert.equal(manifestSharecode({ url: '/updater/latest.json?sharecode=ABC' }, {}), 'ABC');
+  assert.equal(manifestSharecode({ url: '/updater/latest.json' }, { RELAY_SHARE_CODE: ' ENV ' }), 'ENV');
+  assert.equal(manifestSharecode({}, {}), 'VCYXUQH3BT');
 });
