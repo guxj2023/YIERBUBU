@@ -104,9 +104,11 @@ const ANIM_DURATIONS = {
   noodle: 7100,
   // drumstick: 入场 1350 + 咀嚼 320×13 + 退场 780
   drumstick: 6290,
+  // cheekRub: 入场 740 + 揉脸 760×6 + 退场 640
+  cheekRub: 5940,
   tea: 7450, boba: 7350, fishing: 6000, stretch: 4700,
-  // headStack: 叠叠乐固定 4400ms（headStackMotion.ts 的 headStackDurationMs）
-  headStack: 4400,
+  // headStack: 主体 4400 + 回跳 530 + 松爪 625（headStackMotion.ts 的 exit 时间线）
+  headStack: 5555,
   sleep: 3250, phone: 2300, whistle: 3980, makeup: 3560, nosePick: 5170,
 };
 
@@ -581,7 +583,10 @@ start();
  */
 function createRunner(card, { send, connected, layout }) {
   const groups = [...card.querySelectorAll('.bot-group')];
-  let active = null; // { kind, frames, interval, i, timer, section }
+  let active = null; // { kind, frames, i, current, timer, section }
+  // 短动作由桌宠端按自身时长自然退场；只有这些持续状态需要显式 animOff。
+  // 提前发 animOff 会把动作末帧和退场截断（叠叠乐的「回跳」就没了）。
+  const PERSISTENT_ANIMS = new Set(['fishing', 'phone', 'sleep']);
 
   const intervalOf = (frame, kind) => {
     if (kind === 'anims') return frame?.holdMs ?? 3000;
@@ -603,9 +608,9 @@ function createRunner(card, { send, connected, layout }) {
       const progress = section.querySelector('.run-progress');
       progress.hidden = !isActive;
       if (!isActive) continue;
-      // 跑完最后一项时 i 已经等于长度，取不到帧；显示最后一项、计数封顶。
-      const index = Math.min(active.i, active.frames.length - 1);
-      const done = Math.min(active.i + 1, active.frames.length);
+      // 显示正在演的这一项：i 指向下一项，current 才是刚发出去的那一项。
+      const index = Math.min(active.current, active.frames.length - 1);
+      const done = Math.min(active.current + 1, active.frames.length);
       progress.querySelector('.run-label').textContent = describe(active.frames[index]);
       progress.querySelector('.run-count').textContent =
         done + ' / ' + active.frames.length + (paused ? ' · 已暂停' : '');
@@ -617,6 +622,11 @@ function createRunner(card, { send, connected, layout }) {
   function tick() {
     if (!active) return;
     if (active.i >= active.frames.length || !connected()) return stopAll();
+    // 持续状态不会自己结束，切下一项前才收；短动作自然退场，不提前发 animOff。
+    const previous = active.frames[active.current];
+    if (active.kind === 'anims' && previous && PERSISTENT_ANIMS.has(previous.kind)) {
+      send({ t: 'animOff' });
+    }
     const frame = active.frames[active.i];
     const hold = intervalOf(frame, active.kind);
     send(frame);
@@ -624,10 +634,7 @@ function createRunner(card, { send, connected, layout }) {
       const up = releaseOpOf(frame.op);
       if (up) setTimeout(() => send({ t: 'op', op: up }), PRESS_HOLD_MS);
     }
-    // 动作演到最后一刻才收，收掉后立刻起下一个。
-    if (active.kind === 'anims') {
-      pendingOff = setTimeout(() => send({ t: 'animOff' }), hold - 120);
-    }
+    active.current = active.i;
     active.i += 1;
     active.timer = setTimeout(tick, hold);
     paint();
@@ -637,7 +644,7 @@ function createRunner(card, { send, connected, layout }) {
     stopAll();
     if (!connected()) return;
     const kind = section.dataset.kind;
-    active = { kind, section, frames: WALKS[kind](layout()), i: 0, timer: null };
+    active = { kind, section, frames: WALKS[kind](layout()), i: 0, current: -1, timer: null };
     tick();
   }
 
@@ -654,14 +661,14 @@ function createRunner(card, { send, connected, layout }) {
     paint();
   }
 
-  let pendingOff = null; // animOff 的定时器，stopAll / 手动点击时都要清
-
   function stopAll() {
     if (!active) return;
     clearTimeout(active.timer);
-    clearTimeout(pendingOff);
-    // 动作被打断时收掉，不然熊会一直保持着上一个动作的姿势。
-    if (active.kind === 'anims') send({ t: 'animOff' });
+    // 动作被打断时收掉持续状态，不然熊会一直保持着上一个姿势。
+    const current = active.frames[active.current];
+    if (active.kind === 'anims' && current && PERSISTENT_ANIMS.has(current.kind)) {
+      send({ t: 'animOff' });
+    }
     active = null;
     paint();
   }
@@ -669,7 +676,6 @@ function createRunner(card, { send, connected, layout }) {
   /** 手动点了一个按钮：跑步器要是在跑，先停掉，不然帧会叠加。 */
   function interrupt() {
     if (active) stopAll();
-    else clearTimeout(pendingOff);
   }
 
   for (const section of groups) {
