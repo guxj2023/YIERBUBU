@@ -41,6 +41,46 @@ GitHub 直连。中继重新部署后缓存清空，下一次下载会自动重�
    - 私钥和 `.pub` 一起离线备份；私钥丢失后已安装客户端将无法自动升级。
 2. **中继网关**：`relay/` 已重新发布到 WorkBuddy 应用「桌宠中继」，无需再配置令牌。
 
+## 更新后保持 macOS 签名不变（TCC 授权不丢）
+
+macOS 的「输入监控」等 TCC 授权按应用的 designated requirement 记忆：用自签名证书
+（`YIERBUBU Dev`）签出的 requirement 是
+`identifier "local.yierbubu.desktop" and certificate leaf = H"a4809b3b70fdbd3ab69d7b4241245a14c4b40eb3"`，
+只要每次构建都用同一张证书，自动更新换包后授权继续有效；ad-hoc 签名的 requirement 是
+cdhash，每次构建都变，更新后权限必掉。
+
+所以 CI 的 macOS 构建也要用同一张证书：
+
+1. 本机导出 `YIERBUBU Dev`（证书 + 私钥）为 p12 并转 base64：
+
+   ```bash
+   security export -t identities -f pkcs12 -P '<p12 密码>' \
+     -k ~/Library/Keychains/login.keychain-db -o /tmp/yierbubu-dev.p12
+   base64 -i /tmp/yierbubu-dev.p12 | pbcopy
+   rm /tmp/yierbubu-dev.p12
+   ```
+
+   若弹出钥匙串授权框，输入登录密码点「允许」。p12 与密码请离线备份——证书丢失后新包
+   不再是同一身份，所有客户端的 TCC 授权都会掉一次（本机也要重新授权）。
+2. GitHub 仓库 `Settings → Secrets and variables → Actions` 新建：
+   - `APPLE_CERTIFICATE` = 上面 base64 全文
+   - `APPLE_CERTIFICATE_PASSWORD` = 导出时设置的 p12 密码
+3. `.github/workflows/release.yml` 的 `build-macos` 会把 p12 手动导入临时 keychain，再设置
+   `APPLE_SIGNING_IDENTITY: YIERBUBU Dev`（未配置时退回 Tauri 默认签名），构建后自动跑
+   `codesign --verify` 并检查 `Authority=YIERBUBU Dev`，签名不对直接失败。
+   不能用 Tauri 自带的 `APPLE_CERTIFICATE` 自动导入：它只识别 Apple 前缀的开发者证书，
+   自签名 `YIERBUBU Dev` 会在 `ResolveSigningIdentity` 阶段失败。
+
+验证：更新到 CI 构建的新版本后
+
+```bash
+codesign -dvvv /Applications/YIERBUBU.app 2>&1 | grep -E "Authority|Signed Time"
+codesign -d -r- /Applications/YIERBUBU.app 2>&1 | tail -1
+```
+
+应看到 `Authority=YIERBUBU Dev`，且 `certificate leaf = H"..."` 与更新前完全一致；
+系统设置里「输入监控」的勾选保留、键鼠捕获照常工作。
+
 ## 发版流程
 
 ```bash
@@ -67,6 +107,14 @@ git push origin v0.3.1
 
 版本号规则：标准 SemVer `主.次.修订`（如 `0.3.0`），和上游及 Tauri 生态保持一致。修复类发版
 升修订号，新增功能升次版本；各段 ≤ 65535，满足 Windows 安装包版本资源上限。
+
+## 确认发版是否生效
+
+中继工作台右上角会并排显示两枚标签：`客户端 vX.Y.Z · MM-DD` 是 GitHub 最新 Release 的版本
+（来自中继 `/release`，服务端缓存 60 秒；还没发过 Release 时显示「客户端 未发布」），
+`中继 vX.Y.Z · MM-DD HH:mm` 是当前运行的中继版本与启动时间。脚本或发布流水线里也可以直接
+请求 `GET /release?sharecode=...` 读取 `version` / `pubDate` / `minSupportedVersion` /
+`platforms` / `checkedAt` / `stale`，不用打开页面。
 
 ## 强制更新（不兼容版本）
 
