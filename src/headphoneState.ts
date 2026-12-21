@@ -13,7 +13,8 @@ export const EARPODS_TAKE_OFF_MS = 3_333;
 export type HeadphonePhase = 'off' | 'puttingOn' | 'wearing' | 'takingOff';
 
 export type PendingAfterTakeOff =
-  | { readonly kind: 'idle'; readonly idleKind: IdleKind; readonly manual: boolean }
+  // ms/elapsed 只在对端窗口排队时带：远端动作的时长/进度跟着一起等，摘完耳机后原样交回。
+  | { readonly kind: 'idle'; readonly idleKind: IdleKind; readonly manual: boolean; readonly ms?: number; readonly elapsed?: number }
   | { readonly kind: 'restReminder' }
   | { readonly kind: 'characterSwitch' }
   | { readonly kind: 'exit' };

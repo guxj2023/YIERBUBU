@@ -84,15 +84,18 @@ export function createPeer({ id, list, room, extraHtml, prefix, seq, extraClass 
   const send = (frame) => {
     if (connected()) peer.socket.send(JSON.stringify(frame));
   };
+  const headphoneColors = (model) => HEADPHONE_COLORS_BY_MODEL[model] || [];
+  const validHeadphoneColor = (model, color) =>
+    headphoneColors(model).some(([id]) => id === color) ? color : '';
   /** 按型号重建配色下拉：BearPods 没有配色，隐藏它。 */
   const paintHeadphoneColors = (model, selected = '') => {
     const select = q('.hp-color');
     if (!select) return;
-    const colors = HEADPHONE_COLORS_BY_MODEL[model] || [];
+    const colors = headphoneColors(model);
     select.hidden = colors.length === 0;
     select.innerHTML = '<option value="">默认配色</option>' +
       colors.map(([id, label]) => '<option value="' + id + '">' + label + '</option>').join('');
-    select.value = colors.some(([id]) => id === selected) ? selected : '';
+    select.value = validHeadphoneColor(model, selected);
   };
   if (!lockCharacter) paintHeadphoneColors(q('.hp-model').value || 'airpodsMax');
   const headphonesState = () => {
@@ -104,11 +107,9 @@ export function createPeer({ id, list, room, extraHtml, prefix, seq, extraClass 
       };
     }
     const model = q('.hp-model').value || 'airpodsMax';
-    const colors = HEADPHONE_COLORS_BY_MODEL[model] || [];
-    const chosen = q('.hp-color').value || '';
     return {
       on: q('.headphones').value === 'on',
-      color: colors.some(([id]) => id === chosen) ? chosen : '',
+      color: validHeadphoneColor(model, q('.hp-color').value || ''),
       model,
     };
   };
