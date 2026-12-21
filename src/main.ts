@@ -1197,10 +1197,10 @@ async function startBearScene(
       if (monitoring === next) return;
       monitoring = next;
       if (!next) {
-        window.clearTimeout(playbackTimer);
+        // 对端的 music 是状态、不是本机媒体会话：入场/待机摘耳机时只是暂时不能摇摆，
+        // 不能把还没生效的播放状态一起清掉（否则进来时正听歌，过场结束还是醒着的）。
         cancelMusicFrame();
         wantsMusicFrame = false;
-        music.reset();
         updateSceneLabel();
       } else if (music.active) {
         // monitoring 刚打开时对端可能已经在听歌：重画一帧把 wantsMusicFrame 打开。

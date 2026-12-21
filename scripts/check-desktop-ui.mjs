@@ -1019,13 +1019,82 @@ function installPeerMock() {
     check(label().includes('叠叠乐'), 'Expected headStack label, got ' + label());
     tick(12000);
     wearing();
+
+    // Music arriving in a later state frame (not the first one) must still start swaying.
+    // Keep the current EarPods model so this only changes music.
+    state({ headphones: { on: true, color: '', model: 'earPods' }, music: true });
+    await settle();
+    tick(900);
+    check(label() === '一二正在听歌', 'Expected listening after later state, got ' + label());
+    notes = 0;
+    tick(1200);
+    check(notes > 0, 'Later music state did not draw notes');
+  };
+
+  // Join sequence from the relay tester: hello has no music, the following state
+  // carries music:true, and entrance arrives right after. The peer window must
+  // still be swaying once the entrance and the headphone re-put-on finish.
+  window.runJoinMusicChecks = async () => {
+    const check = (value, message) => { if (!value) throw new Error(message + ' at ' + now); };
+    let now = 1000;
+    let seq = 0;
+    const tasks = new Map();
+    performance.now = () => now;
+    window.setTimeout = (fn, ms) => { tasks.set(++seq, { at: now + ms, fn }); return seq; };
+    window.requestAnimationFrame = fn => setTimeout(() => fn(now), 16);
+    window.cancelAnimationFrame = window.clearTimeout = key => tasks.delete(key);
+    const tick = (ms) => {
+      const until = now + ms;
+      let count = 0;
+      while (tasks.size) {
+        const [id, job] = [...tasks].sort((a, b) => a[1].at - b[1].at)[0];
+        if (job.at > until) break;
+        check(++count < 20000, 'Timer spin');
+        tasks.delete(id);
+        now = job.at;
+        job.fn();
+      }
+      now = until;
+    };
+    const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
+    const canvas = document.querySelector('#bear-scene');
+    const ctx = canvas.getContext('2d');
+    const stroke = ctx.stroke.bind(ctx);
+    let notes = 0;
+    ctx.stroke = function (...args) {
+      if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') notes++;
+      return stroke.apply(this, args);
+    };
+    const label = () => canvas.getAttribute('aria-label');
+    const headphones = { on: true, color: 'bear-pink', model: 'beihaiBear' };
+    const state = patch => window.__peer.onState({
+      id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
+    });
+
+    state({ headphones, music: false });
+    await settle();
+    check(label() === '一二戴着耳机坐在键盘和鼠标前', 'Expected wearing label, got ' + label());
+    state({ headphones, music: true });
+    await settle();
+    window.__peer.onAnim({ kind: 'entrance', on: true });
+    await settle();
+    tick(9000);
+    check(label() === '一二正在听歌', 'Join music did not survive entrance, label: ' + label());
+    notes = 0;
+    tick(1200);
+    check(notes > 0, 'Join music did not draw notes after entrance');
   };
 }
 
 async function checkPeerWindow(port, baseUrl) {
-  await withPage(port, 600, 550, '(' + installPeerMock.toString() + ')()', async ({ goto, evalJson }) => {
+  const init = '(' + installPeerMock.toString() + ')()';
+  await withPage(port, 600, 550, init, async ({ goto, evalJson }) => {
     await goto(baseUrl + '/index.html?peer=1');
     await evalJson('return window.runPeerChecks()');
+  });
+  await withPage(port, 600, 550, init, async ({ goto, evalJson }) => {
+    await goto(baseUrl + '/index.html?peer=1');
+    await evalJson('return window.runJoinMusicChecks()');
   });
 }
 
