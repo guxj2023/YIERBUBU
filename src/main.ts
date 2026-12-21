@@ -358,7 +358,9 @@ async function startBearScene(
       runPeer(() => setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', Number(payload.x) || 0, Number(payload.y) || 0, Boolean(payload.on)));
     },
     onOp: (payload: { op?: string }) => runPeer(() => applyPeerOp(String(payload?.op ?? ''))),
-    playTouchFromMenu: (kind: string) => runPeer(() => playTouchFromMenu(kind === 'pinch' ? 'pinch' : 'rub')),
+    playTouchFromMenu: (kind: string) => runPeer(() => playTouchFromMenu(
+      kind === 'pinch' ? 'pinch' : kind === 'headStack' ? 'headStack' : 'rub',
+    )),
   };
   if (peerMode) (window as unknown as { __peer?: unknown }).__peer = peerApi;
   const canvasProjections: CanvasKeyProjection[] = [];
@@ -382,6 +384,8 @@ async function startBearScene(
   let monitoring = false;
   let musicGeneration = 0;
   let playbackTimer: number | undefined;
+  /** 已经排队、尚未生效的听歌目标；同目标重复到达时不再重置过渡计时。 */
+  let playbackTarget: boolean | null = null;
   let musicTimer: number | undefined;
   let wantsMusicFrame = false;
 
@@ -979,6 +983,12 @@ async function startBearScene(
     if (!action || !activeVectorRuntime) return;
     const { controller } = activeVectorRuntime;
     if (!controller.startTimeline(action, now, source)) return;
+    // 同一个动作重新触发（菜单再点一次）：先发 off 让对端也从头重播，
+    // 否则 syncVectorAction 看到 id 没变会直接跳过，对端还在演上一轮。
+    if (syncedVectorActionId === action.id) {
+      sendAnim(action.id, false);
+      syncedVectorActionId = null;
+    }
     if (controller.isTimelineLocked) clearInput(true, true);
     syncVectorAction();
     scheduleMotion();
@@ -1204,6 +1214,8 @@ async function startBearScene(
     const generation = ++musicGeneration;
     if (!enabled) {
       window.clearTimeout(playbackTimer);
+      playbackTimer = undefined;
+      playbackTarget = null;
       cancelMusicFrame();
       wantsMusicFrame = false;
       music.reset();
@@ -3156,6 +3168,10 @@ async function startBearScene(
       }
       if (payload.version === activation.version) triggerInteraction(payload.actionId);
     });
+    void petWindow.listen<{ kind?: string; ms?: number | null }>('peer-action', ({ payload }) => {
+      // 对方在右键菜单里对我触发的动作（叠叠乐）：像本机点菜单一样演；startIdle 会广播 anim 给对方。
+      if (payload?.kind === 'headStack') triggerInteraction('headStack');
+    });
     void petWindow.listen('pet-exit', () => {
       if (exitStartedAt !== null || pendingExit) return;
       activation.beginExit();
@@ -3298,11 +3314,24 @@ async function startBearScene(
 
   /** 听歌状态过渡：本机媒体事件和对端 state 共用。 */
   function applyMusicState(playing: boolean): void {
-    // Resume a fading sway immediately, keeping its phase across track changes.
+    // 已经在这个状态：取消任何反向的待生效过渡（比如正在淡出时又收到 playing=true）。
+    if (playing === music.active) {
+      if (playbackTimer !== undefined) {
+        window.clearTimeout(playbackTimer);
+        playbackTimer = undefined;
+      }
+      playbackTarget = null;
+      return;
+    }
+    // 已经在往同一目标过渡：不要重置计时。对端每条 state 都带 music，
+    // 重复的相同值会把起步延迟一帧帧往后推，摇摆永远起不来。
+    if (playbackTarget === playing) return;
     window.clearTimeout(playbackTimer);
-    if (playing === music.active) return;
+    playbackTarget = playing;
     const delay = music.transitionDelay(playing, performance.now());
     playbackTimer = window.setTimeout(() => {
+      playbackTimer = undefined;
+      playbackTarget = null;
       music.setActive(playing, performance.now());
       updateSceneLabel();
       if (!activeIdle && !idleExit) render();
@@ -3312,6 +3341,9 @@ async function startBearScene(
   /** 对端听歌状态：和主窗的 pet-music 过渡一致，首帧直接到位。 */
   function applyPeerMusic(playing: boolean, first: boolean): void {
     if (first) {
+      window.clearTimeout(playbackTimer);
+      playbackTimer = undefined;
+      playbackTarget = null;
       music.reset();
       if (playing) music.setActive(true, performance.now());
       updateSceneLabel();
@@ -3440,8 +3472,10 @@ async function startBearScene(
     const missedAnim = typeof payload.anim === 'string' ? payload.anim : null;
     const first = !peerIdentified;
     peerIdentified = true;
-    if (isKeyboardLayout(layout)) setKeyboardLayout(layout);
-    if (nextHat !== hat) hat = nextHat;
+    const layoutChanged = isKeyboardLayout(layout) && layout !== workstation.keyboardLayout;
+    if (layoutChanged) setKeyboardLayout(layout);
+    const hatChanged = nextHat !== hat;
+    if (hatChanged) hat = nextHat;
     const peerHeadphones = readPeerHeadphones(payload);
     if (peerHeadphones) applyPeerHeadphones(peerHeadphones, first);
     if (typeof payload.music === 'boolean') applyPeerMusic(payload.music, first);
@@ -3451,7 +3485,9 @@ async function startBearScene(
       return;
     }
     applyPeerBuiltinCharacter(fallback, first);
-    render();
+    // 重复的 state（每条都带 music/headphones 等未变字段）不再重绘；其余字段变化时
+    // 各自的处理函数已经重绘或排了帧，这里只补首帧与帽子/配列变化。
+    if (first || hatChanged || layoutChanged) render();
     if (first) {
       canvas.style.visibility = '';
       replayPeerMissedAnim(missedAnim);
@@ -3547,26 +3583,31 @@ async function startBearScene(
       if (!needsOff && headphones.pending?.kind === 'idle') {
         headphones.cancelPendingIdle(now);
       }
-      // 远端动作到来时收起正在演的动作，但不要像本机输入那样取消摘耳机排队。
-      // 同一种手动动作重复上报只延长时长，不打断重来。
-      const sameKind = activeIdle?.kind === kind;
-      if (!(sameKind && activeIdle?.mode === 'manual')) {
-        lastActivityAt = now;
-        pendingSleep = false;
-        if (activeIdle !== null) beginIdleExit(now, false, false);
-        idleExit = null;
+      // 同一种动作的重复上报（anim 帧后紧跟带 elapsed 的 state 回传、对方主窗广播回来的
+      // 同一动作，或远端重发）：有 elapsed 才对已演进度；没有就保持当前进度不重新开始。
+      // locked 的短动作（叠叠乐、揉脸等）也走这里 —— 以前只放行 manual，会把 activeIdle
+      // 置空又不重启，对端的动作直接丢了。
+      if (activeIdle?.kind === kind) {
+        if (already > 0) activeIdle.startedAt = now - already;
+        if (manualNow && ms !== undefined && activeIdle.mode === 'manual') activeIdle.until = now + ms;
+        scheduleIdleTick(now);
+        scheduleMotion();
+        return;
       }
+      // 远端动作到来时收起正在演的动作，但不要像本机输入那样取消摘耳机排队。
+      lastActivityAt = now;
+      pendingSleep = false;
+      if (activeIdle !== null) beginIdleExit(now, false, false);
+      idleExit = null;
+      updateSceneLabel();
       if (needsOff && headphones.requestTakeOffFor({ kind: 'idle', idleKind: kind, manual: manualNow, ms, elapsed: already }, now)) {
         updateSceneLabel();
         scheduleMotion();
         return;
       }
-      if (!sameKind) {
-        startIdle(kind, now, manualNow, already);
-      } else if (manualNow && activeIdle) {
-        activeIdle.mode = 'manual';
-        activeIdle.until = now + (ms as number);
-      }
+      startIdle(kind, now, manualNow, already);
+      // ms 是剩余时长（state 回传 / 补帧带的）：短动作按 durationMs 自己算，长动作手动模式靠 until 收尾。
+      if (manualNow && ms !== undefined && activeIdle) activeIdle.until = now + ms;
       scheduleIdleTick(now);
       scheduleMotion();
       return;
@@ -3706,8 +3747,14 @@ async function startBearScene(
     hold(`peer:按 ${code}`, key);
   }
 
-  function playTouchFromMenu(kind: 'rub' | 'pinch'): void {
+  function playTouchFromMenu(kind: 'rub' | 'pinch' | 'headStack'): void {
     if (exitStartedAt !== null) return;
+    if (kind === 'headStack') {
+      // 右键对方窗口点的叠叠乐：和收到远端 anim 一样走 setPeerIdle —— 对对方角色触发，
+      // 耳机被拍落、不可打断、退场与主窗一致；对端主窗由定向帧自己演，再广播回来对齐。
+      setPeerIdle('headStack', true, shortIdleActions.headStack.durationMs);
+      return;
+    }
     const gesture: HeadRubGesture = { pointerId: -1, start: { x: 0, y: 0 }, offset: { x: 0, y: 0 } };
     if (kind === 'rub') {
       headRubGesture = gesture;

@@ -98,6 +98,17 @@ const HANDLERS = {
     const ms = Number.isFinite(Number(frame.ms)) && Number(frame.ms) > 0
       ? Math.min(Math.round(Number(frame.ms)), 60_000)
       : null;
+    // 对方窗口右键菜单「叠叠乐」：对对方角色触发的动作，只定向投给目标本人，
+    // 让他的主窗像本机触发一样演（主窗会广播 anim 回来，发起方的对方窗口跟着出画面）。
+    // 不记发起方的 idle / lastAnim —— 发起方自己的主窗并没有在演。
+    const to = typeof frame.to === 'string' ? frame.to.slice(0, 40) : null;
+    if (to && frame.target === 'peer') {
+      if (on) {
+        sendTo(member.room, to, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on: true, ms, target: 'peer' }));
+        noteEvent(member, 'anim', `对对方：${label || kind}`);
+      }
+      return;
+    }
     broadcast(member.room, member.connId, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on, ms }));
     member.idle = on && !special ? { kind, at: Date.now() } : null;
     // 记「他正在演什么」，中途进来的人靠它补一帧。
@@ -209,9 +220,11 @@ function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt,
       if (other.lastAnim && !stateCarriesAnim) {
         // 手动动作带 ms：补的是**剩余时长**，不是原始时长，
         // 否则中途进来的人会看到一个已经演完却还在演的动作。
+        // elapsed 一起带上：接收端照它对齐姿态进度（叠叠乐的转头不会从头重播）。
         const { kind, ms, at } = other.lastAnim;
-        const remaining = ms ? Math.max(0, ms - (Date.now() - at)) : null;
-        send(member, JSON.stringify({ t: 'peerAnim', id: other.id, kind, on: true, ms: remaining }));
+        const elapsed = ms ? Math.max(0, Date.now() - at) : null;
+        const remaining = ms ? Math.max(0, ms - elapsed) : null;
+        send(member, JSON.stringify({ t: 'peerAnim', id: other.id, kind, on: true, ms: remaining, elapsed }));
       }
     }
     broadcast(member.room, member.connId, JSON.stringify({ t: 'peer', ...viewOf(member) }));

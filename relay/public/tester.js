@@ -97,8 +97,18 @@ function setAnimsFromIdleText(idleText) {
 const EXIT_ANIM_MS = 2700; // 客户端 exitMs。断得太快动画演到一半就没了。
 const WALK_INTERVAL_MS = 260;
 const GESTURE_INTERVAL_MS = 90; // 真实揉头是连续的 pointermove，90ms 一帧才像在摸。
+// 持续状态：桌宠端不会自己结束，tester 必须在切下一项前显式发 animOff。
+// 这里的数字是演示时长（holdMs），同时并入 ANIM_DURATIONS —— 两处只维护这一张表。
+// 摸鱼（fishing）没有固定时长，给 6 秒观察窗口。
+const PERSISTENT_ANIM_HOLD_MS = {
+  fishing: 6000,
+  phone: 2300,
+  sleep: 3250,
+};
+const PERSISTENT_ANIMS = new Set(Object.keys(PERSISTENT_ANIM_HOLD_MS));
+
 // 每个动作演完要多久。数字来自桌宠端 idleActions.ts 各动作的 enter + 主体 + exit。
-// 摸鱼没有固定时长（是持续状态），给 6 秒观察窗口。
+// 短动作由桌宠端按自身时长自然退场；提前发 animOff 会把动作末帧和退场截断。
 const ANIM_DURATIONS = {
   // noodle: 入场 1650 + 嗦面 300×15 + 退场 950
   noodle: 7100,
@@ -106,10 +116,11 @@ const ANIM_DURATIONS = {
   drumstick: 6290,
   // cheekRub: 入场 740 + 揉脸 760×6 + 退场 640
   cheekRub: 5940,
-  tea: 7450, boba: 7350, fishing: 6000, stretch: 4700,
+  tea: 7450, boba: 7350, stretch: 4700,
   // headStack: 主体 4400 + 回跳 530 + 松爪 625（headStackMotion.ts 的 exit 时间线）
   headStack: 5555,
-  sleep: 3250, phone: 2300, whistle: 3980, makeup: 3560, nosePick: 5170,
+  whistle: 3980, makeup: 3560, nosePick: 5170,
+  ...PERSISTENT_ANIM_HOLD_MS,
 };
 
 // 遍历：键盘按当前配列依次按一遍；鼠标和动作各走一遍固定序列。
@@ -584,9 +595,6 @@ start();
 function createRunner(card, { send, connected, layout }) {
   const groups = [...card.querySelectorAll('.bot-group')];
   let active = null; // { kind, frames, i, current, timer, section }
-  // 短动作由桌宠端按自身时长自然退场；只有这些持续状态需要显式 animOff。
-  // 提前发 animOff 会把动作末帧和退场截断（叠叠乐的「回跳」就没了）。
-  const PERSISTENT_ANIMS = new Set(['fishing', 'phone', 'sleep']);
 
   const intervalOf = (frame, kind) => {
     if (kind === 'anims') return frame?.holdMs ?? 3000;

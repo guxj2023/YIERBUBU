@@ -279,9 +279,19 @@ fn local_layout(app: &AppHandle) -> String {
 /// 把本窗口的手势以 target=peer + to=peerId 协同给对方，所以动作只有一条，
 /// 本地渲染和远端渲染看的是同一件事。
 pub(crate) fn play_touch_from_menu(app: &AppHandle, kind: crate::desktop::TouchKind, peer_id: &str) {
+    if matches!(kind, crate::desktop::TouchKind::HeadStack) {
+        // 叠叠乐：本机的对方窗口先演；同时定向发给对方，让对方自己的主窗也演一遍
+        // （对方主窗演的时候会像本机触发一样广播 anim，本机对方窗口靠那条广播保持同节奏）。
+        call_peer(app, peer_id, "playTouchFromMenu", json!("headStack"));
+        if let Some(hub) = app.try_state::<Hub>() {
+            let _ = hub.send_peer_action("headStack", peer_id);
+        }
+        return;
+    }
     let kind = match kind {
         crate::desktop::TouchKind::Rub => "rub",
         crate::desktop::TouchKind::Pinch => "pinch",
+        crate::desktop::TouchKind::HeadStack => unreachable!(),
     };
     call_peer(app, peer_id, "playTouchFromMenu", json!(kind));
 }
@@ -385,12 +395,23 @@ fn handle_incoming(app: &AppHandle, text: &str) {
             }
         }
         "peerAnim" => {
+            // 对方在右键菜单里对我触发动作（叠叠乐）：投给我的主窗，由主窗按本机触发演，
+            // 演的时候照常广播 anim，对方的对方窗口就跟着出画面。
+            if value["target"].as_str() == Some("peer") {
+                let _ = app.emit_to("main", "peer-action", json!({
+                    "kind": value["kind"].as_str().unwrap_or(""),
+                    "ms": value["ms"].as_u64(),
+                }));
+                return;
+            }
             let frame = json!({
                 "id": id,
                 "kind": value["kind"].as_str().unwrap_or("phone"),
                 "on": value["on"].as_bool().unwrap_or(false),
                 // 手动触发的长动作带时长：对端据此免疫键鼠打断并按此时长收尾。
                 "ms": value["ms"].as_u64(),
+                // 中途加入时 hub 补帧会带已演时长：对端据此对齐进度，而不是从 0 重播。
+                "elapsed": value["elapsed"].as_u64(),
             });
             hub.note_anim(&id, &frame);
             call_peer(app, &id, "onAnim", frame);

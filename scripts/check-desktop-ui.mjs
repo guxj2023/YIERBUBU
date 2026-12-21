@@ -168,10 +168,12 @@ function installPetMock(pack) {
   const emit = (name, payload) => handlers[name]({ payload });
   const confirmations = [];
   const monitors = [];
+  const animCalls = [];
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
     core: { async invoke(command, args) {
       if (command === 'set_music_monitor') monitors.push(args);
+      if (command === 'send_companion_anim') animCalls.push(args);
       if (command === 'get_pet_settings') {
         await startup;
         return { preferences: prefs, sceneTop: 50, musicAvailable: true, inputEnabled: true, characterSelection: selection(pack ? 'leaf' : 'yier'), selectionVersion: version };
@@ -581,6 +583,15 @@ function installPetMock(pack) {
       tick(2000);
       wearing('一二');
 
+      // 对方右键菜单触发的动作（peer-action）：主窗按本机触发演，并广播 anim 给对方。
+      animCalls.length = 0;
+      emit('peer-action', { kind: 'headStack', ms: null });
+      check(label().includes('叠叠乐'), 'Peer action did not start head stack');
+      check(animCalls.some((call) => call.kind === 'headStack' && call.on === true && call.ms === 4400),
+        'Peer action did not broadcast the head stack anim');
+      tick(12000);
+      wearing('一二');
+
       // A new menu choice waits for the entire exit, including the return to the wall.
       emit('pet-interact', 'headStack');
       tick(800);
@@ -938,8 +949,8 @@ function installPeerMock() {
       return undefined;
     } },
   };
-  window.runPeerChecks = async () => {
-    const check = (value, message) => { if (!value) throw new Error(message + ' at ' + now); };
+  /** 两段 peer 测试共用的模拟环境：可控时钟、整屏清除时重置的绘制记录、状态入口。 */
+  function createPeerHarness() {
     let now = 1000;
     let seq = 0;
     const tasks = new Map();
@@ -950,6 +961,7 @@ function installPeerMock() {
     };
     window.requestAnimationFrame = fn => setTimeout(() => fn(now), 16);
     window.cancelAnimationFrame = window.clearTimeout = key => tasks.delete(key);
+    const check = (value, message) => { if (!value) throw new Error(message + ' at ' + now); };
     function tick(ms) {
       const until = now + ms;
       let count = 0;
@@ -969,31 +981,39 @@ function installPeerMock() {
     const clear = ctx.clearRect.bind(ctx);
     const transform = ctx.transform.bind(ctx);
     const stroke = ctx.stroke.bind(ctx);
-    let matrices = [];
-    let notes = 0;
+    const h = {
+      check, tick, settle, notes: 0, matrices: [],
+      label: () => canvas.getAttribute('aria-label'),
+      state: patch => window.__peer.onState({
+        id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
+      }),
+      swaying: () => h.matrices.some(([a, b]) => Math.abs(b) > .01 && a > .9),
+    };
+    h.wearing = () => check(h.label() === '一二戴着耳机坐在键盘和鼠标前', 'Expected wearing label, got ' + h.label());
     ctx.clearRect = (...args) => {
-      if (args[2] === 600 && args[3] >= 500) matrices = [];
+      if (args[2] === 600 && args[3] >= 500) h.matrices.length = 0;
       clear(...args);
     };
-    ctx.transform = (...args) => { matrices.push(args); transform(...args); };
+    ctx.transform = (...args) => { h.matrices.push(args); transform(...args); };
     ctx.stroke = function (...args) {
-      if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') notes++;
+      if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') h.notes++;
       return stroke.apply(this, args);
     };
-    const label = () => canvas.getAttribute('aria-label');
-    const state = patch => window.__peer.onState({
-      id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
-    });
-    const wearing = () => check(label() === '一二戴着耳机坐在键盘和鼠标前', 'Expected wearing label, got ' + label());
+    return h;
+  }
+
+  window.runPeerChecks = async () => {
+    const h = createPeerHarness();
+    const { check, tick, settle, label, state, wearing } = h;
 
     // First frame: Beihai Bear + listening -> sway and floating notes.
     state({ headphones: { on: true, color: 'bear-pink', model: 'beihaiBear' }, music: true });
     await settle();
     check(label() === '一二正在听歌', 'Expected listening label, got ' + label());
-    notes = 0;
+    h.notes = 0;
     tick(1200);
-    check(notes > 0, 'Peer window did not draw music notes');
-    check(matrices.some(([a, b]) => Math.abs(b) > .01 && a > .9), 'Peer window did not sway to music');
+    check(h.notes > 0, 'Peer window did not draw music notes');
+    check(h.swaying(), 'Peer window did not sway to music');
     check(!calls.includes('set_music_monitor'), 'Peer window must not toggle the main music monitor');
     check(!calls.includes('set_companion_headphones') && !calls.includes('set_companion_music'),
       'Peer window must not publish local state');
@@ -1017,6 +1037,20 @@ function installPeerMock() {
     window.__peer.onAnim({ kind: 'headStack', on: true });
     await settle();
     check(label().includes('叠叠乐'), 'Expected headStack label, got ' + label());
+    // Right after the anim frame comes the state frame for the same action, carrying
+    // elapsed and the remaining ms. It must not interrupt the running action (the
+    // opening turn/peek is only played from the start when the action is not restarted).
+    tick(300);
+    window.__peer.onAnim({ kind: 'headStack', on: true, ms: 4100, elapsed: 300 });
+    await settle();
+    check(label().includes('叠叠乐'), 'Repeated headStack state interrupted the action');
+    tick(11700);
+    wearing();
+
+    // 右键对方窗口的「叠叠乐」走 playTouchFromMenu：在对方角色身上直接演，耳机被拍掉再戴回。
+    window.__peer.playTouchFromMenu('headStack');
+    await settle();
+    check(label().includes('叠叠乐'), 'playTouchFromMenu headStack did not start');
     tick(12000);
     wearing();
 
@@ -1024,52 +1058,24 @@ function installPeerMock() {
     // Keep the current EarPods model so this only changes music.
     state({ headphones: { on: true, color: '', model: 'earPods' }, music: true });
     await settle();
-    tick(900);
+    // A repeated state with the same music value must not restart the 800ms fade-in delay.
+    tick(400);
+    state({ headphones: { on: true, color: '', model: 'earPods' }, music: true });
+    await settle();
+    tick(500);
     check(label() === '一二正在听歌', 'Expected listening after later state, got ' + label());
-    notes = 0;
+    h.notes = 0;
     tick(1200);
-    check(notes > 0, 'Later music state did not draw notes');
+    check(h.notes > 0, 'Later music state did not draw notes');
   };
 
   // Join sequence from the relay tester: hello has no music, the following state
   // carries music:true, and entrance arrives right after. The peer window must
   // still be swaying once the entrance and the headphone re-put-on finish.
   window.runJoinMusicChecks = async () => {
-    const check = (value, message) => { if (!value) throw new Error(message + ' at ' + now); };
-    let now = 1000;
-    let seq = 0;
-    const tasks = new Map();
-    performance.now = () => now;
-    window.setTimeout = (fn, ms) => { tasks.set(++seq, { at: now + ms, fn }); return seq; };
-    window.requestAnimationFrame = fn => setTimeout(() => fn(now), 16);
-    window.cancelAnimationFrame = window.clearTimeout = key => tasks.delete(key);
-    const tick = (ms) => {
-      const until = now + ms;
-      let count = 0;
-      while (tasks.size) {
-        const [id, job] = [...tasks].sort((a, b) => a[1].at - b[1].at)[0];
-        if (job.at > until) break;
-        check(++count < 20000, 'Timer spin');
-        tasks.delete(id);
-        now = job.at;
-        job.fn();
-      }
-      now = until;
-    };
-    const settle = async () => { for (let i = 0; i < 16; i++) await Promise.resolve(); };
-    const canvas = document.querySelector('#bear-scene');
-    const ctx = canvas.getContext('2d');
-    const stroke = ctx.stroke.bind(ctx);
-    let notes = 0;
-    ctx.stroke = function (...args) {
-      if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') notes++;
-      return stroke.apply(this, args);
-    };
-    const label = () => canvas.getAttribute('aria-label');
+    const h = createPeerHarness();
+    const { check, tick, settle, label, state } = h;
     const headphones = { on: true, color: 'bear-pink', model: 'beihaiBear' };
-    const state = patch => window.__peer.onState({
-      id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
-    });
 
     state({ headphones, music: false });
     await settle();
@@ -1080,9 +1086,10 @@ function installPeerMock() {
     await settle();
     tick(9000);
     check(label() === '一二正在听歌', 'Join music did not survive entrance, label: ' + label());
-    notes = 0;
+    h.notes = 0;
     tick(1200);
-    check(notes > 0, 'Join music did not draw notes after entrance');
+    check(h.notes > 0, 'Join music did not draw notes after entrance');
+    check(h.swaying(), 'Join music did not sway after entrance');
   };
 }
 
