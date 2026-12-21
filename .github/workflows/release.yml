@@ -6,8 +6,16 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: 'Optional tag label for artifact naming (e.g. v0.1.0)'
+      version:
+        description: 'Release version without leading v (e.g. 0.3.0)'
+        type: string
+        required: true
+      notes:
+        description: 'Release notes (optional)'
+        type: string
+        default: ''
+      min_supported:
+        description: 'Minimum supported version; clients below it are forced to update (e.g. 0.4.0, optional)'
         type: string
         default: ''
 
@@ -37,6 +45,15 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Sync version from release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
+          version="${version#v}"
+          node scripts/bump-version.mjs --version "$version"
 
       - name: Build Windows NSIS installer
         shell: pwsh
@@ -99,6 +116,15 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Sync version from release tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
+          version="${version#v}"
+          node scripts/bump-version.mjs --version "$version"
 
       # Only ship a universal (arm64 + x86_64) build for macOS.
       - name: Build universal app bundle
@@ -169,13 +195,21 @@ jobs:
           path: release-assets/*
 
   publish:
-    name: Publish GitHub Release
+    name: Publish GitHub Release & Relay Updater
     needs:
       - build-windows
       - build-macos
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
       - name: Download all installer artifacts
         uses: actions/download-artifact@v4
         with:
@@ -187,6 +221,40 @@ jobs:
           mkdir -p final-assets
           find release-assets -type f -exec cp {} final-assets/ \;
           find final-assets -type f -print
+
+      - name: Generate updater manifest
+        shell: bash
+        env:
+          RELEASE_NOTES: ${{ inputs.notes }}
+          MIN_SUPPORTED: ${{ inputs.min_supported }}
+        run: |
+          set -euo pipefail
+          version="${{ inputs.version }}"
+          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
+          version="${version#v}"
+          notes_file="$RUNNER_TEMP/release-notes.txt"
+          if [ -n "${RELEASE_NOTES:-}" ]; then
+            printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
+          else
+            git log -1 --pretty=%B > "$notes_file"
+          fi
+          min_supported="${MIN_SUPPORTED:-}"
+          if [ -z "$min_supported" ]; then
+            min_supported="$(sed -n 's/^[Mm]in-[Ss]upported:[[:space:]]*//p' "$notes_file" | head -n 1 | tr -d '[:space:]')"
+          fi
+          args=(
+            --dir final-assets
+            --version "$version"
+            --notes-file "$notes_file"
+            --github-repo guxj2023/YIERBUBU
+            --allow-partial
+          )
+          if [ -n "$min_supported" ]; then
+            args+=(--min-supported "$min_supported")
+          fi
+          node scripts/generate-updater-manifests.mjs "${args[@]}"
+          ls -l final-assets/latest.json
+          cat final-assets/latest.json
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2

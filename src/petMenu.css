@@ -165,6 +165,13 @@ button[aria-expanded="true"] {
 button:active {
   background: var(--menu-active-bg);
 }
+button[role="menuitemradio"][aria-checked="true"]::after {
+  content: "✓";
+  margin-left: auto;
+  padding-left: 12px;
+  font-size: 12px;
+  opacity: 0.85;
+}
 hr {
   margin: 4px 6px;
   height: 1px;

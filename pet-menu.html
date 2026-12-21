@@ -9,10 +9,19 @@
 <body>
   <!-- WebKit can paint before the module knows the direction and character. Keep layout measurable. -->
   <div class="menu-stage" id="menu-stage" style="visibility: hidden">
+    <!-- 对方窗口右键：只给互动，不给设置/退出。peerId 非空时 petMenu.ts 切到这个面板。 -->
+    <div role="menu" aria-label="和对方互动" class="menu-panel menu-root" id="menu-peer" hidden>
+      <button role="menuitem" type="button" data-touch="rub">揉揉头</button>
+      <button role="menuitem" type="button" data-touch="pinch">捏捏脸</button>
+    </div>
     <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root">
       <button role="menuitem" type="button" data-action="settings">设置…</button>
       <hr>
       <button role="menuitem" type="button" data-action="switchCharacter" id="switch-character">让布布交班</button>
+      <button role="menuitem" type="button" class="has-submenu" id="hat-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>帽子</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
       <button role="menuitem" type="button" class="has-submenu" id="interact-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>互动</span>
         <span class="submenu-arrow" aria-hidden="true">▸</span>
@@ -39,6 +48,18 @@
       </button>
     </div>
 
+    <div role="menu" aria-label="帽子" class="menu-panel menu-level-2" id="submenu-hat" hidden>
+      <button role="menuitemradio" type="button" data-hat="none" aria-checked="true">不戴</button>
+      <button role="menuitemradio" type="button" data-hat="huangdi" aria-checked="false">皇上帽</button>
+      <button role="menuitemradio" type="button" data-hat="mian" aria-checked="false">帝王帽</button>
+      <button role="menuitemradio" type="button" data-hat="beanie" aria-checked="false">毛线帽</button>
+      <button role="menuitemradio" type="button" data-hat="crown" aria-checked="false">皇冠</button>
+      <button role="menuitemradio" type="button" data-hat="graduation" aria-checked="false">学士帽</button>
+      <button role="menuitemradio" type="button" data-hat="santa" aria-checked="false">圣诞帽</button>
+      <button role="menuitemradio" type="button" data-hat="wizard" aria-checked="false">魔法帽</button>
+      <button role="menuitemradio" type="button" data-hat="magician" aria-checked="false">魔术帽</button>
+    </div>
+
     <div role="menu" aria-label="吃点啥" class="menu-panel menu-level-3" id="submenu-eat" data-category-panel="eat" hidden>
       <button role="menuitem" type="button" data-interact="noodle">吃泡面</button>
       <button role="menuitem" type="button" data-interact="drumstick">吃鸡腿</button>
@@ -57,6 +78,9 @@
       <button role="menuitem" type="button" data-interact="stretch">伸懒腰</button>
       <button role="menuitem" type="button" data-interact="whistle">吹口哨</button>
       <button role="menuitem" type="button" data-interact="makeup" id="exclusive-interact">补妆</button>
+      <button role="menuitem" type="button" data-interact="fishing">摸会儿鱼</button>
+      <button role="menuitem" type="button" data-interact="phone">玩会儿手机</button>
+      <button role="menuitem" type="button" data-interact="sleep">趴着睡会儿</button>
     </div>
 
     <div role="menu" aria-label="角色互动" class="menu-panel menu-level-2" id="submenu-custom-interact" hidden></div>

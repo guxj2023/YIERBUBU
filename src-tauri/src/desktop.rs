@@ -29,6 +29,7 @@ use crate::character_packs::{
     CharacterSelection, MenuActionSummary, PackError, PackSummary, ValidatedPackPayload,
     BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID,
 };
+use crate::hat::HatId;
 #[cfg(target_os = "macos")]
 use crate::pet_input::macos::{self, InputStatus};
 
@@ -126,6 +127,7 @@ impl Default for RestReminder {
 }
 
 const BUILTIN_AIRPODS_MAX_ID: &str = "airpodsMax";
+const BUILTIN_HAT_ID: &str = "hat";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,26 +175,68 @@ struct Preferences {
     keyboard_layout: KeyboardLayout,
     update_mode: UpdateMode,
     rest_reminder: RestReminder,
+    /// 帽子。加新帽子：这里加一个枚举项 + 前端 hat.ts 里画出来，就这两处。
+    hat: HatId,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             character: Character::一二,
-            scale: 100,
+            // 小挂件形态：42% 尺寸，开按键投影和反向键鼠。
+            scale: 42,
             opacity: 100,
             always_on_top: true,
-            key_projection: false,
+            key_projection: true,
             #[cfg(windows)]
             power_saving: false,
             headphones: false,
             accessories: BTreeMap::new(),
-            devices_face_pet: false,
+            devices_face_pet: true,
             keyboard_layout: KeyboardLayout::default(),
             update_mode: UpdateMode::Manual,
             rest_reminder: RestReminder::default(),
+            hat: HatId::None,
         }
     }
+}
+
+/// 配饰表里的内置帽子记录 → 实际生效的帽子：关闭即不戴；开启时缺省/未知款式回落到皇上帽。
+fn builtin_hat_from_accessory(state: &SavedAccessoryState) -> HatId {
+    if !state.enabled {
+        return HatId::None;
+    }
+    state
+        .variant
+        .as_deref()
+        .map(HatId::from_variant)
+        .filter(|hat| *hat != HatId::None)
+        .unwrap_or(HatId::Huangdi)
+}
+
+impl Preferences {
+    /// 当前生效的帽子：以配饰表（builtin:hat）为准，兼容只有旧 `hat` 字段的设置文件。
+    fn effective_hat(&self) -> HatId {
+        self.accessories
+            .get(&format!("builtin:{BUILTIN_HAT_ID}"))
+            .map_or(self.hat, builtin_hat_from_accessory)
+    }
+}
+
+/// 把帽子写入配饰表并同步旧 `hat` 字段；关闭时保留已选款式方便再次戴上。
+fn set_builtin_hat_accessory(preferences: &mut Preferences, hat: HatId) {
+    let entry = preferences
+        .accessories
+        .entry(format!("builtin:{BUILTIN_HAT_ID}"))
+        .or_default();
+    match hat {
+        HatId::None => entry.enabled = false,
+        other => {
+            entry.enabled = true;
+            entry.variant = Some(other.as_str().to_owned());
+        }
+    }
+    preferences.hat = hat;
 }
 
 #[derive(Clone, Deserialize)]
@@ -210,6 +254,7 @@ pub enum PreferenceChange {
     KeyboardLayout(KeyboardLayout),
     UpdateMode(UpdateMode),
     RestReminder(RestReminder),
+    Hat(HatId),
     #[cfg(target_os = "macos")]
     OverFullscreen(bool),
 }
@@ -410,6 +455,17 @@ impl SettingsFile {
         if saved.preferences.rest_reminder.minutes == 0 {
             saved.preferences.rest_reminder.minutes = RestReminder::default().minutes;
         }
+        // 旧设置文件只有 preferences.hat：迁移成 builtin:hat 配饰记录，并保持两个字段一致。
+        let hat_key = format!("builtin:{BUILTIN_HAT_ID}");
+        if saved.preferences.accessories.contains_key(&hat_key) {
+            let effective = saved.preferences.effective_hat();
+            saved.preferences.hat = effective;
+        } else {
+            let legacy = saved.preferences.hat;
+            if legacy != HatId::None {
+                set_builtin_hat_accessory(&mut saved.preferences, legacy);
+            }
+        }
         Self {
             path,
             saved,
@@ -466,6 +522,8 @@ pub struct Desktop {
     request_seq: AtomicU64,
     pending_selection: Mutex<Option<CharacterActivationRequest>>,
     selection_fallback_reason: Mutex<Option<String>>,
+    /// 对方窗口右键时记下「给谁的」，菜单据此只显示互动项。
+    pet_menu_peer: Mutex<Option<String>>,
     exit_notify: std::sync::Arc<tokio::sync::Notify>,
     base_size: LogicalSize<f64>,
     settings_window: Mutex<()>,
@@ -564,6 +622,46 @@ impl Desktop {
             return Err(error.to_string());
         }
         Ok(())
+    }
+
+    pub fn current_character(&self) -> Character {
+        self.file.lock().unwrap().saved.preferences.character
+    }
+
+    /// 当前角色选择（可能是外部角色包）。
+    pub fn current_selection(&self) -> CharacterSelection {
+        let file = self.file.lock().unwrap();
+        effective_saved_selection(&file.saved)
+    }
+
+    /// 当前键盘配列，转成协议里的字符串（"87" / "98" / "104" / "108"）。
+    pub fn keyboard_layout(&self) -> String {
+        match self.file.lock().unwrap().saved.preferences.keyboard_layout {
+            KeyboardLayout::Layout87 => "87".to_owned(),
+            KeyboardLayout::Layout98 => "98".to_owned(),
+            KeyboardLayout::Layout104 => "104".to_owned(),
+            KeyboardLayout::Layout108 => "108".to_owned(),
+        }
+    }
+
+    /// 当前帽子 ID，转成协议里的字符串。
+    pub fn hat(&self) -> String {
+        self.file
+            .lock()
+            .unwrap()
+            .saved
+            .preferences
+            .effective_hat()
+            .as_str()
+            .to_owned()
+    }
+
+    /// 给对方窗口建窗用：宽高（按本机缩放）、置顶、桌宠当前是否可见。
+    pub(crate) fn peer_window_setup(&self) -> (f64, f64, bool, bool) {
+        let file = self.file.lock().unwrap();
+        let prefs = &file.saved.preferences;
+        let size = self.size(prefs.scale);
+        (size.width, size.height, prefs.always_on_top, pet_visible(self))
     }
 }
 
@@ -816,11 +914,20 @@ pub fn set_pet_preference(
                 return Ok(());
             }
             resize_window(&window, desktop.size(scale)).map_err(|error| error.to_string())?;
+            // 对方窗口的尺寸也是本机设置：主窗变了，旁边的也要跟着变。
+            crate::peer_windows::relayout_peers(&app);
+            // 窗口尺寸变更在部分平台上是异步生效的，立刻重排可能还读到旧尺寸，补一次。
+            let app_later = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                crate::peer_windows::relayout_peers(&app_later);
+            });
         }
         PreferenceChange::AlwaysOnTop(value) => {
             window
                 .set_always_on_top(value)
                 .map_err(|error| error.to_string())?;
+            crate::peer_windows::set_peers_always_on_top(&app, value);
             #[cfg(windows)]
             {
                 desktop.always_on_top.store(value, Ordering::Relaxed);
@@ -841,6 +948,7 @@ pub fn set_pet_preference(
         }
         _ => {}
     }
+    let mut hat_changed = false;
     let mut file = desktop.file.lock().unwrap();
     match change {
         PreferenceChange::Character(_) => unreachable!(),
@@ -876,13 +984,23 @@ pub fn set_pet_preference(
             if let Some(variant) = update.variant.as_ref().filter(|s| !s.is_empty()) {
                 entry.variant = Some(variant.clone());
             }
+            let hat = (selection.is_builtin() && update.accessory_id == BUILTIN_HAT_ID)
+                .then(|| builtin_hat_from_accessory(entry));
             if selection.is_builtin() && update.accessory_id == BUILTIN_AIRPODS_MAX_ID {
                 file.saved.preferences.headphones = update.enabled;
+            }
+            if let Some(hat) = hat {
+                file.saved.preferences.hat = hat;
+                hat_changed = true;
             }
         }
         PreferenceChange::DevicesFacePet(value) => file.saved.preferences.devices_face_pet = value,
         PreferenceChange::KeyboardLayout(value) => file.saved.preferences.keyboard_layout = value,
         PreferenceChange::UpdateMode(value) => file.saved.preferences.update_mode = value,
+        PreferenceChange::Hat(value) => {
+            set_builtin_hat_accessory(&mut file.saved.preferences, value);
+            hat_changed = true;
+        }
         PreferenceChange::RestReminder(value) => {
             if value.minutes == 0 {
                 return Err("提醒间隔至少为 1 分钟".into());
@@ -908,6 +1026,10 @@ pub fn set_pet_preference(
         file.save()
     };
     drop(file);
+    // 角色、配列、帽子决定对端窗口怎么画，改完立刻广播。
+    if matches!(change, PreferenceChange::KeyboardLayout(_)) || hat_changed {
+        crate::net::broadcast_state(&app);
+    }
     if matches!(
         change,
         PreferenceChange::Opacity(_)
@@ -915,9 +1037,12 @@ pub fn set_pet_preference(
             | PreferenceChange::Accessory(_)
             | PreferenceChange::DevicesFacePet(_)
             | PreferenceChange::KeyboardLayout(_)
+            | PreferenceChange::Hat(_)
     ) {
+        let preferences_json = serde_json::to_value(&preferences).unwrap_or_default();
         app.emit("pet-preferences", preferences)
             .map_err(|error| error.to_string())?;
+        crate::net::broadcast_peer_prefs(&app, preferences_json);
     }
     saved.map_err(|error| error.to_string())
 }
@@ -1289,7 +1414,15 @@ pub fn load_character_pack(
     desktop: State<'_, Desktop>,
     pack_id: String,
 ) -> Result<ValidatedPackPayload, PackError> {
-    require_window_label(&window, &["main"])?;
+    // 对方窗口也要能加载角色包来显示对端的自定义角色。
+    let label = window.label();
+    if label != "main" && !label.starts_with("peer-") {
+        return Err(PackError::single(
+            "ERR_UNAUTHORIZED_WINDOW",
+            "window",
+            format!("Window \"{label}\" is not permitted to invoke this command"),
+        ));
+    }
     desktop.pack_store.load_pack_data(&pack_id)
 }
 
@@ -1334,12 +1467,23 @@ pub fn set_character_selection(
     let _ = rebuild_linux_context_menu(&app, &desktop);
     let snapshot = CharacterSelectionSnapshot { selection, version, request_seq };
     let _ = app.emit("pet-character-selection", snapshot.clone());
+    // 换角色（包括外部角色包）要立刻广播给房间里的对端。
+    crate::net::broadcast_state(&app);
     Ok(snapshot)
 }
 
 #[tauri::command]
 pub fn start_pet_dragging(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口也能拖：整组一起走，拖哪个都一样。
+    let label = window.label().to_owned();
+    if label != "main" && !label.starts_with("peer-") {
+        return Ok(());
+    }
+    // 陪伴模式先试整组拖拽（主窗 + 对方窗口一起走）。不用系统的模态拖拽：
+    // 它会霸占消息循环，对方窗口的 set_position 排队到松手才执行，
+    // 看起来就是「主窗动、别人不动」。读不到光标位置时退回下面的单窗拖拽。
+    #[cfg(any(windows, target_os = "macos"))]
+    if crate::group_drag::begin_group_drag(&window) {
         return Ok(());
     }
     #[cfg(windows)]
@@ -1528,6 +1672,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         request_seq: AtomicU64::new(0),
         pending_selection: Mutex::new(None),
         selection_fallback_reason: Mutex::new(resolution.fallback_reason),
+        pet_menu_peer: Mutex::new(None),
         exit_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         base_size: LogicalSize::new(config.width, config.height),
         settings_window: Mutex::new(()),
@@ -1686,6 +1831,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     macos::sync(app.handle(), macos_input_paused);
     if let Ok(position) = window.outer_position() {
         remember_position(app.handle(), position);
+    }
+    // 陪伴模式要在 Desktop 状态建好之后才能起（net::setup 会读当前角色）。
+    if let Err(error) = crate::net::setup(app.handle()) {
+        eprintln!("failed to start companion mode: {error}");
     }
     crate::updater::schedule_startup_check(app.handle());
     Ok(())
@@ -1908,7 +2057,24 @@ pub fn pet_needs_recovery(app: &AppHandle) -> bool {
     })
 }
 
+/// 强制更新期间隐藏桌宠主窗（同步 visible 状态、对方窗口与托盘文案）。
+/// 更新安装完成后应用重启，主窗按正常启动流程恢复显示。
+pub fn hide_pet_for_forced_update(app: &AppHandle) {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if let (Some(window), Some(desktop)) = (
+        app.get_webview_window("main"),
+        app.try_state::<Desktop>(),
+    ) {
+        if desktop.visible.load(Ordering::Relaxed) {
+            let _ = set_visible(&window, &desktop, false);
+        }
+    }
+}
+
 pub fn focus_existing(app: &AppHandle) {
+    if crate::updater::focus_forced_update_window(app) {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -2022,11 +2188,25 @@ fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Resu
             .text("interact-stretch", "伸懒腰")
             .text("interact-whistle", "吹口哨")
             .items(&[&exclusive_interact])
+            .text("interact-fishing", "摸会儿鱼")
+            .text("interact-phone", "玩会儿手机")
+            .text("interact-sleep", "趴着睡会儿")
             .build()?;
         let interact_menu = SubmenuBuilder::new(app, "互动")
             .items(&[&eat_menu, &drink_menu, &do_menu])
             .build()?;
-        builder = builder.items(&[&interact_menu]);
+        let hat_menu = SubmenuBuilder::new(app, "帽子")
+            .text("hat-none", "不戴")
+            .text("hat-huangdi", "皇上帽")
+            .text("hat-mian", "帝王帽")
+            .text("hat-beanie", "毛线帽")
+            .text("hat-crown", "皇冠")
+            .text("hat-graduation", "学士帽")
+            .text("hat-santa", "圣诞帽")
+            .text("hat-wizard", "魔法帽")
+            .text("hat-magician", "魔术帽")
+            .build()?;
+        builder = builder.items(&[&hat_menu, &interact_menu]);
     } else if !meta.menu_actions.is_empty() {
         let mut sub = SubmenuBuilder::new(app, "互动");
         for action in &meta.menu_actions {
@@ -2122,6 +2302,18 @@ fn menu_action_for_id(
             Character::一二 => MenuAction::Interact(PetInteraction::Makeup),
             Character::布布 => MenuAction::Interact(PetInteraction::NosePick),
         },
+        "interact-fishing" => MenuAction::Interact(PetInteraction::Fishing),
+        "interact-phone" => MenuAction::Interact(PetInteraction::Phone),
+        "interact-sleep" => MenuAction::Interact(PetInteraction::Sleep),
+        "hat-none" => MenuAction::Hat(HatId::None),
+        "hat-huangdi" => MenuAction::Hat(HatId::Huangdi),
+        "hat-mian" => MenuAction::Hat(HatId::Mian),
+        "hat-beanie" => MenuAction::Hat(HatId::Beanie),
+        "hat-crown" => MenuAction::Hat(HatId::Crown),
+        "hat-graduation" => MenuAction::Hat(HatId::Graduation),
+        "hat-santa" => MenuAction::Hat(HatId::Santa),
+        "hat-wizard" => MenuAction::Hat(HatId::Wizard),
+        "hat-magician" => MenuAction::Hat(HatId::Magician),
         "visibility" if visible => MenuAction::Hide,
         "visibility" => MenuAction::Show,
         "pause-input" if paused => MenuAction::Resume,
@@ -2263,6 +2455,12 @@ fn set_visible(window: &WebviewWindow, desktop: &Desktop, visible: bool) -> taur
             *desktop.pending_suspend.lock().unwrap() = Some(handle);
         }
     }
+    // 对方窗口跟着主窗一起显隐，否则隐藏桌宠后它们还挂在桌面上。
+    crate::peer_windows::sync_peer_visibility(
+        window.app_handle(),
+        visible,
+        desktop.click_through.load(Ordering::Relaxed),
+    );
     sync_pass_through_hover(window.app_handle());
     let _ = window.emit("pet-input-enabled", desktop.input_enabled());
     if let Some(items) = desktop.tray_items.get() {
@@ -2291,6 +2489,9 @@ pub enum PetInteraction {
     HeadStack,
     Makeup,
     NosePick,
+    Fishing,
+    Phone,
+    Sleep,
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -2306,6 +2507,15 @@ pub enum MenuAction {
         #[serde(rename = "selectionVersion")]
         selection_version: u64,
     },
+    /// 换帽子（右键菜单「帽子」子菜单）。帽子是个人设置，改完照常持久化并广播给对端。
+    Hat(HatId),
+    /// 对方窗口右键：揉他的头 / 捏他的脸。发给对方，让他在主窗感觉到。
+    /// peer_id 前端不知道，close_pet_menu 从打开时记的那份补；default 让它不传也能过。
+    TouchPeer {
+        kind: TouchKind,
+        #[serde(default)]
+        peer_id: String,
+    },
     Hide,
     Show,
     Pause,
@@ -2314,6 +2524,14 @@ pub enum MenuAction {
     DisablePassThrough,
     Reset,
     Quit,
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TouchKind {
+    Rub,
+    Pinch,
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -2374,6 +2592,14 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             .map_err(|err| err.message)?;
         return Ok(());
     }
+    // 对方窗口右键：不需要主窗，提前处理。
+    if let MenuAction::TouchPeer { kind, peer_id } = action {
+        crate::net::play_touch_from_menu(app, kind, &peer_id);
+        return Ok(());
+    }
+    if let MenuAction::Hat(hat) = &action {
+        return set_pet_preference(app.clone(), desktop, PreferenceChange::Hat(*hat));
+    }
     let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     let apply = || -> tauri::Result<()> {
         match action {
@@ -2386,6 +2612,9 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 });
             }
             MenuAction::SwitchCharacter => unreachable!(),
+            MenuAction::Hat(_) => unreachable!(),
+            // 上面提前 return 了，到不了这里。
+            MenuAction::TouchPeer { .. } => {}
             MenuAction::Interact(interaction) => {
                 window.emit("pet-interact", interaction)?;
             }
@@ -2405,7 +2634,13 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 }
             }
             MenuAction::Hide | MenuAction::Show => {
-                set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                if matches!(action, MenuAction::Show)
+                    && crate::updater::focus_forced_update_window(app)
+                {
+                    // 强制更新未完成，不允许重新显示桌宠，把更新窗口拉到前面。
+                } else {
+                    set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                }
             }
             MenuAction::Pause | MenuAction::Resume => {
                 let paused = matches!(action, MenuAction::Pause);
@@ -2427,6 +2662,8 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::EnablePassThrough | MenuAction::DisablePassThrough => {
                 let enabled = matches!(action, MenuAction::EnablePassThrough);
                 window.set_ignore_cursor_events(enabled)?;
+                // 对方窗口也要一起穿透 / 恢复可点，否则开着穿透还能点到对端窗口。
+                crate::peer_windows::set_peers_click_through(app, enabled);
                 #[cfg(windows)]
                 {
                     windows_topmost::ensure_tool_window_style(&window);
@@ -2560,9 +2797,13 @@ pub async fn open_pet_menu(
     viewport_width: Option<f64>,
     viewport_height: Option<f64>,
 ) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口右键：记下「给谁的」，菜单只显示互动项。主窗照旧。
+    let label = window.label().to_owned();
+    let peer_id = label.strip_prefix("peer-").map(str::to_owned);
+    if label != "main" && peer_id.is_none() {
         return Err("请从桌宠打开菜单".into());
     }
+    *window.app_handle().state::<Desktop>().pet_menu_peer.lock().unwrap() = peer_id;
     async_runtime::spawn_blocking(move || {
         show_pet_menu(&window, x, y, viewport_width, viewport_height)
     })
@@ -2614,13 +2855,19 @@ fn show_pet_menu(
         LogicalPosition::new(origin.x + x, origin.y + y)
     };
 
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == "pet-menu")
-        .expect("pet menu config");
+        .expect("pet menu config")
+        .clone();
+    // 对方窗口的菜单只有两项，窗口按内容缩小，否则下面一大块空白。
+    if desktop.pet_menu_peer.lock().unwrap().is_some() {
+        config.width = 180.0;
+        config.height = 76.0;
+    }
 
     #[cfg(windows)]
     let text_scale = windows_text_scale();
@@ -2683,10 +2930,15 @@ fn show_pet_menu(
         // Repositioning a key window doesn't emit a second Focused(true).
         // Keep the first focus event so the next outside click can dismiss it.
         let _ = existing.emit("pet-menu-layout", expand_left);
+        // 窗口是复用的：上次是主窗菜单还是对方窗口菜单，前端靠 pet_menu_state 现查，
+        // 但它只在 focus 事件里查 —— 复用时窗口可能仍有焦点，focus 不再触发，
+        // 内容就停在上一次（实测：右键主窗后再右键对方窗口，弹的还是主菜单）。
+        // 所以显式通知一次，前端收到就重新 refresh。
+        let _ = existing.emit("pet-menu-opened", ());
         existing
     } else {
         desktop.pet_menu_focused.store(false, Ordering::Relaxed);
-        let builder = WebviewWindowBuilder::from_config(app, config)?;
+        let builder = WebviewWindowBuilder::from_config(app, &config)?;
         #[cfg(windows)]
         let builder = builder.owner(window)?;
         #[cfg(target_os = "macos")]
@@ -2856,6 +3108,7 @@ pub fn destroy_pet_menu(app: &AppHandle) {
     };
     let _guard = desktop.pet_menu_window.lock().unwrap();
     *desktop.pet_menu_anchor.lock().unwrap() = None;
+    *desktop.pet_menu_peer.lock().unwrap() = None;
     desktop.pet_menu_layout_seq.fetch_add(1, Ordering::Relaxed);
     desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     if let Some(menu) = app.get_webview_window("pet-menu") {
@@ -2905,29 +3158,51 @@ fn fit_menu_axis(anchor: f64, size: f64, start: f64, span: f64) -> f64 {
 pub struct PetMenuState {
     paused: bool,
     character: Character,
+    /// 当前帽子（右键菜单「帽子」子菜单据此打勾）。
+    hat: HatId,
     selection: CharacterSelection,
     selection_version: u64,
     is_builtin: bool,
     theme: &'static str,
     switch_label: String,
     menu_actions: Vec<MenuActionSummary>,
+    /// 非空 = 这次是从对方窗口打开的，只显示揉头 / 捏脸。
+    peer_id: Option<String>,
+    /// 那个对端的角色。菜单主题跟它走 —— 右键布布看到布布色，右键一二看到一二色。
+    peer_character: Option<String>,
     expand_left: bool,
     layout_seq: u64,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
-pub fn pet_menu_state(desktop: State<'_, Desktop>) -> PetMenuState {
+pub fn pet_menu_state(app: AppHandle, desktop: State<'_, Desktop>) -> PetMenuState {
     let meta = resolve_active_menu_metadata(&desktop);
+    // 一次拿锁，算完两个字段。同一个 std::sync::Mutex 在一个表达式里 lock 两次会死锁。
+    let (peer_id, peer_character) = {
+        let guard = desktop.pet_menu_peer.lock().unwrap();
+        let id = guard.clone();
+        let character = id
+            .as_deref()
+            .and_then(|id| app.try_state::<crate::net::Hub>().and_then(|hub| hub.peer_character(id)));
+        (id, character)
+    };
+    let (character, hat) = {
+        let file = desktop.file.lock().unwrap();
+        (file.saved.preferences.character, file.saved.preferences.effective_hat())
+    };
     PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
-        character: desktop.file.lock().unwrap().saved.preferences.character,
+        character,
+        hat,
         selection: meta.selection,
         selection_version: meta.selection_version,
         is_builtin: meta.is_builtin,
         theme: meta.theme,
         switch_label: meta.switch_label,
         menu_actions: meta.menu_actions,
+        peer_id,
+        peer_character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
         layout_seq: desktop.pet_menu_layout_seq.load(Ordering::Relaxed),
     }
@@ -2944,10 +3219,20 @@ pub fn close_pet_menu(window: WebviewWindow, action: Option<MenuAction>) -> Resu
         desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     }
     let _ = window.hide();
-    let result = if let Some(action) = action {
-        run_menu_action(&app, action)
-    } else {
-        Ok(())
+    // 打开时记下的「给谁的」用完即清，避免下一次菜单/关闭操作读到旧值。
+    let menu_peer = app
+        .try_state::<Desktop>()
+        .and_then(|desktop| desktop.pet_menu_peer.lock().unwrap().take());
+    let mut action = action;
+    // 对方窗口菜单的点击不带 peer_id（前端不知道），从打开时记的那份补上。
+    if let Some(MenuAction::TouchPeer { peer_id, .. }) = &mut action {
+        *peer_id = menu_peer.unwrap_or_default();
+    }
+    let result = match action {
+        // 不是从对方窗口打开的菜单却收到 TouchPeer：忽略，别发空 id 出去。
+        Some(MenuAction::TouchPeer { peer_id, .. }) if peer_id.is_empty() => Ok(()),
+        Some(action) => run_menu_action(&app, action),
+        None => Ok(()),
     };
     // Destroy the on-demand WebView2/WKWebView window after dismissing so no hidden webview lingers in memory.
     async_runtime::spawn_blocking(move || destroy_pet_menu(&app));
@@ -3536,6 +3821,16 @@ mod windows_topmost {
         };
         evaluate_and_reassert(app, Some(hwnd), true);
     }
+}
+
+#[cfg(target_os = "linux")]
+fn pet_visible(_desktop: &Desktop) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pet_visible(desktop: &Desktop) -> bool {
+    desktop.visible.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -4367,6 +4662,64 @@ mod tests {
         assert!(restarted_settings.saved.click_through);
         // Other healthy installed pack remains completely intact & loadable.
         assert!(restarted_store.load_pack_data("example.zero.omitted").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hat_migrates_to_builtin_accessory_and_stays_in_sync() {
+        // 旧设置文件只有 preferences.hat：加载时迁移成 builtin:hat 配饰记录。
+        let legacy: Preferences = serde_json::from_str(r#"{"hat":"crown"}"#).unwrap();
+        assert!(legacy.accessories.is_empty());
+        assert_eq!(legacy.effective_hat(), HatId::Crown);
+
+        let root = std::env::temp_dir().join(format!("yierbubu-hat-migration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        fs::write(&path, br#"{"preferences":{"hat":"crown"}}"#).unwrap();
+        let migrated = SettingsFile::load(path.clone());
+        let state = migrated
+            .saved
+            .preferences
+            .accessories
+            .get("builtin:hat")
+            .expect("legacy hat should be migrated into accessories");
+        assert!(state.enabled);
+        assert_eq!(state.variant.as_deref(), Some("crown"));
+        assert_eq!(migrated.saved.preferences.hat, HatId::Crown);
+        assert_eq!(migrated.saved.preferences.effective_hat(), HatId::Crown);
+
+        // 关闭帽子保留已选款式；重新开启但缺款式时回落到默认皇上帽。
+        let mut prefs = migrated.saved.preferences.clone();
+        set_builtin_hat_accessory(&mut prefs, HatId::None);
+        assert_eq!(prefs.hat, HatId::None);
+        assert_eq!(prefs.effective_hat(), HatId::None);
+        assert_eq!(
+            prefs.accessories.get("builtin:hat").unwrap().variant.as_deref(),
+            Some("crown")
+        );
+        prefs.accessories.get_mut("builtin:hat").unwrap().enabled = true;
+        prefs.accessories.get_mut("builtin:hat").unwrap().variant = None;
+        assert_eq!(prefs.effective_hat(), HatId::Huangdi);
+
+        // 配饰表里的款式优先于旧字段。
+        prefs.hat = HatId::None;
+        prefs.accessories.get_mut("builtin:hat").unwrap().variant = Some("wizard".into());
+        assert_eq!(prefs.effective_hat(), HatId::Wizard);
+        set_builtin_hat_accessory(&mut prefs, HatId::Santa);
+        assert_eq!(prefs.hat, HatId::Santa);
+        assert_eq!(prefs.accessories.get("builtin:hat").unwrap().variant.as_deref(), Some("santa"));
+
+        // 只有配饰记录、旧字段不一致的设置文件：加载时把旧字段同步过来。
+        fs::write(
+            &path,
+            br#"{"preferences":{"hat":"none","accessories":{"builtin:hat":{"enabled":true,"variant":"santa"}}}}"#,
+        )
+        .unwrap();
+        let synced = SettingsFile::load(path);
+        assert_eq!(synced.saved.preferences.hat, HatId::Santa);
+        assert_eq!(synced.saved.preferences.effective_hat(), HatId::Santa);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1,0 +1,371 @@
+//! 客户端连接与收帧分发：WebSocket 生命周期、重连、状态广播、帧解码。
+
+use super::*;
+
+/// 本机角色、配列或帽子变了：立刻广播一次状态。
+///
+/// 值不在这里存 —— 本机设置就是唯一来源，存一份迟早对不上。
+pub fn broadcast_state(app: &AppHandle) {
+    let Some(hub) = app.try_state::<Hub>() else {
+        return;
+    };
+    let Some(sender) = hub.outbound.lock().unwrap().clone() else {
+        return;
+    };
+    let _ = sender.send(state_frame(app).to_string());
+}
+
+/// 偏好变了：每个对方窗口也要换透明度 / 投影 / 键鼠方向（角色和配列跟 state 走）。
+pub fn broadcast_peer_prefs(app: &AppHandle, preferences: serde_json::Value) {
+    let Some(hub) = app.try_state::<Hub>() else {
+        return;
+    };
+    for peer in hub.peers_snapshot() {
+        call_peer(app, &peer.id, "onPrefs", preferences.clone());
+    }
+}
+
+// ---------------------------------------------------------------- 客户端
+
+pub(super) fn restart(app: &AppHandle) {
+    let hub = app.state::<Hub>();
+    let generation = {
+        let mut current = hub.generation.lock().unwrap();
+        *current += 1;
+        *current
+    };
+    *hub.outbound.lock().unwrap() = None;
+    hub.clear_peers(app);
+    let config = hub.config.lock().unwrap().clone();
+    if !config.addr.trim().is_empty() {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { run_client(app, generation).await });
+    }
+}
+
+// ---------------------------------------------------------------- 客户端
+
+async fn run_client(app: AppHandle, generation: u64) {
+    loop {
+        if !alive(&app, generation) {
+            return;
+        }
+        let Some(config) = current_config(&app) else {
+            return;
+        };
+        match connect_async(&config.addr).await {
+            Ok((stream, _)) => {
+                client_session(app.clone(), generation, config, stream).await;
+                if !alive(&app, generation) {
+                    return;
+                }
+                // 断线：清掉对端，让对方窗口先收起来，再重连。
+                if let Some(hub) = app.try_state::<Hub>() {
+                    hub.clear_peers(&app);
+                    *hub.outbound.lock().unwrap() = None;
+                }
+                eprintln!("companion: disconnected, retrying");
+            }
+            Err(error) => {
+                eprintln!("companion: connect {} failed: {error}", config.addr);
+                if let Some(hub) = app.try_state::<Hub>() {
+                    hub.clear_peers(&app);
+                }
+            }
+        }
+        tokio::time::sleep(RECONNECT_DELAY).await;
+    }
+}
+
+fn alive(app: &AppHandle, generation: u64) -> bool {
+    app.try_state::<Hub>()
+        .map(|hub| hub.alive(generation))
+        .unwrap_or(false)
+}
+
+fn current_config(app: &AppHandle) -> Option<Companion> {
+    app.try_state::<Hub>()
+        .map(|hub| hub.config.lock().unwrap().clone())
+}
+
+async fn client_session(
+    app: AppHandle,
+    generation: u64,
+    config: Companion,
+    stream: tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+) {
+    use futures_util::stream::{SplitSink, SplitStream};
+
+    let (sink, mut incoming): (
+        SplitSink<_, Message>,
+        SplitStream<tokio_tungstenite::WebSocketStream<_>>,
+    ) = stream.split();
+    let (tx, rx) = mpsc::unbounded_channel::<String>();
+    if let Some(hub) = app.try_state::<Hub>() {
+        *hub.outbound.lock().unwrap() = Some(tx.clone());
+    }
+    // 没进房间就发空房间码：中继会把人记进「在线」，但不进任何房间。
+    let joined = app.try_state::<Hub>().map(|hub| *hub.joined.lock().unwrap()).unwrap_or(false);
+    let hello = json!({
+        "t": "hello",
+        "room": if joined { config.room.clone() } else { String::new() },
+        "id": config.id,
+        "nickname": if config.nickname.is_empty() { local_character(&app) } else { config.nickname.clone() },
+        "character": local_character(&app),
+        "keyboardLayout": local_layout(&app),
+        "hat": local_hat(&app),
+        "selection": local_selection(&app),
+    });
+    let initial = state_frame(&app);
+    let _ = tx.send(hello.to_string());
+    let _ = tx.send(initial.to_string());
+
+    let writer = tauri::async_runtime::spawn(write_loop(sink, rx));
+    while let Some(frame) = incoming.next().await {
+        if !alive(&app, generation) {
+            break;
+        }
+        match frame {
+            Ok(Message::Text(text)) => handle_incoming(&app, text.as_str()),
+            Ok(Message::Close(_)) | Err(_) => break,
+            _ => {}
+        }
+    }
+    writer.abort();
+}
+
+async fn write_loop<S>(mut sink: S, mut rx: mpsc::UnboundedReceiver<String>)
+where
+    S: futures_util::Sink<Message> + Unpin,
+{
+    use futures_util::SinkExt as _;
+    while let Some(frame) = rx.recv().await {
+        if sink.send(Message::text(frame)).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// 上报给房间的自身状态。握手和后续变更共用这一份形状。
+fn state_frame(app: &AppHandle) -> serde_json::Value {
+    let mut frame = json!({
+        "t": "state",
+        "character": local_character(app),
+        "keyboardLayout": local_layout(app),
+        "hat": local_hat(app),
+        "selection": local_selection(app),
+    });
+    // 正在进行的动作（睡觉、喝茶…）一起带上：中继在握手时会把房里已有成员的
+    // 最后一帧 state 发给新人，不带这个字段的话新来的人只看到醒着的角色。
+    if let Some(hub) = app.try_state::<Hub>() {
+        if let Some((mut anim, started)) = hub.my_anim.lock().unwrap().clone() {
+            // 手动动作带 ms：发剩余时长。走过 5 秒的 8 秒动作，新人只该看 3 秒。
+            // 自动待机没有 ms：原样发，对方一直演到我这边有活动为止。
+            let spent = started.elapsed().as_millis() as u64;
+            let expired = match anim["ms"].as_u64() {
+                Some(total) if spent >= total => true,
+                Some(total) => {
+                    anim["ms"] = json!(total - spent);
+                    false
+                }
+                None => false,
+            };
+            // 已经演了多久：对端靠它对齐姿态进度（睡觉的头越垂越低）。
+            if !expired {
+                anim["elapsed"] = json!(spent);
+                frame["anim"] = anim;
+            }
+        }
+        // 长待机状态。显式给 null，收端才知道是「不待机」而不是「旧版本没这个字段」。
+        frame["idle"] = match *hub.my_idle.lock().unwrap() {
+            Some(started) => json!({ "elapsedMs": started.elapsed().as_millis() as u64 }),
+            None => serde_json::Value::Null,
+        };
+    }
+    frame
+}
+
+/// 本机当前角色 / 配列。唯一来源是设置文件，不留缓存副本。
+fn local_character(app: &AppHandle) -> String {
+    app.try_state::<crate::desktop::Desktop>()
+        .map(|desktop| character_name(desktop.current_character()).to_owned())
+        .unwrap_or_else(|| "一二".into())
+}
+
+/// 本机当前角色选择（含外部角色包）。桌面端还没初始化时给 None。
+fn local_selection(app: &AppHandle) -> Option<SelectionView> {
+    app.try_state::<crate::desktop::Desktop>().map(|desktop| {
+        let selection = desktop.current_selection();
+        SelectionView {
+            pack_id: selection.pack_id,
+            member_id: selection.member_id,
+        }
+    })
+}
+
+fn parse_selection(value: &serde_json::Value) -> Option<SelectionView> {
+    let object = value.as_object()?;
+    let pack_id = object.get("packId")?.as_str()?.to_owned();
+    let member_id = object.get("memberId")?.as_str()?.to_owned();
+    if pack_id.is_empty() || member_id.is_empty() {
+        None
+    } else {
+        Some(SelectionView { pack_id, member_id })
+    }
+}
+
+fn local_hat(app: &AppHandle) -> String {
+    app.try_state::<crate::desktop::Desktop>()
+        .map(|desktop| desktop.hat())
+        .unwrap_or_else(|| "none".into())
+}
+
+fn local_layout(app: &AppHandle) -> String {
+    app.try_state::<crate::desktop::Desktop>()
+        .map(|desktop| desktop.keyboard_layout())
+        .unwrap_or_else(|| "87".into())
+}
+
+
+/// 对方窗口右键菜单里点了「揉揉头 / 捏捏脸」：只在这个窗口里播一次他自己的手势。
+///
+/// 不另造动作帧、也不直接给对方投 —— 对方窗口（local=false）本来就会在 updateInput 里
+/// 把本窗口的手势以 target=peer + to=peerId 协同给对方，所以动作只有一条，
+/// 本地渲染和远端渲染看的是同一件事。
+pub(crate) fn play_touch_from_menu(app: &AppHandle, kind: crate::desktop::TouchKind, peer_id: &str) {
+    let kind = match kind {
+        crate::desktop::TouchKind::Rub => "rub",
+        crate::desktop::TouchKind::Pinch => "pinch",
+    };
+    call_peer(app, peer_id, "playTouchFromMenu", json!(kind));
+}
+
+/// 往一个对方窗口注入一次 `window.__peer.<function>(args)`。
+///
+/// 外面一定要包一层存在性检查：窗口刚建、页面还没跑起来时 __peer 是 undefined，
+/// 直接调会抛错。args 已经是 JSON 文本。
+pub(crate) fn eval_peer(window: &tauri::WebviewWindow, function: &str, args: &str) {
+    let _ = window.eval(format!(
+        "window.__peer && window.__peer.{function} && window.__peer.{function}({args})"
+    ));
+}
+
+/// 按 id 找到对方窗口再注入。
+///
+/// 不能用 emit / emit_to：实测它们到不了运行时用 WebviewWindowBuilder 建的
+/// webview，只有启动时就存在的窗口在事件路由表里。动作帧是瞬时的、轮询补不
+/// 回来，所以直接注入 JS。窗口还不存在就放弃 —— 建窗时由 get_companion
+/// 回放兜底。
+pub(super) fn call_peer(app: &AppHandle, id: &str, function: &str, args: serde_json::Value) {
+    let label = crate::peer_windows::peer_label(id);
+    let Some(window) = app.get_webview_window(&label) else {
+        return;
+    };
+    eval_peer(&window, function, &args.to_string());
+}
+
+fn handle_incoming(app: &AppHandle, text: &str) {
+    let Ok(value) = serde_json::from_str::<Value>(text) else {
+        return;
+    };
+    let Some(hub) = app.try_state::<Hub>() else {
+        return;
+    };
+    let id = value["id"].as_str().unwrap_or("").to_owned();
+    match value["t"].as_str().unwrap_or_default() {
+        "peer" => {
+            let view = PeerView {
+                id,
+                nickname: value["nickname"].as_str().unwrap_or("对方").to_owned(),
+                character: value["character"].as_str().unwrap_or("一二").to_owned(),
+                keyboard_layout: value["keyboardLayout"].as_str().unwrap_or("87").to_owned(),
+                hat: value["hat"].as_str().map(str::to_owned),
+                selection: parse_selection(&value["selection"]),
+                idle: false,
+                anim: None,
+                exit_at: None,
+            };
+            hub.set_peer(app, view);
+        }
+        "peerState" => {
+            hub.update_peer(
+                app,
+                &id,
+                value["character"].as_str().map(str::to_owned),
+                value["keyboardLayout"].as_str().map(str::to_owned),
+                value["hat"].as_str().map(str::to_owned),
+                parse_selection(&value["selection"]),
+            );
+            // state 里带的是「对端此刻正在演的动作」（睡觉、喝茶…）。中途进房间
+            // 的人收不到当初那条 peerAnim，只能从这里补 —— 否则看到的角色是醒的。
+            // 长待机状态。只在「该对端从不待机变成待机」或反过来时才推 ——
+            // 每帧 state 都推会把对端正演着的待机打断重来。
+            match value.get("idle") {
+                Some(idle) if idle.is_object() => {
+                    // 变了（之前不待机）才推。
+                    if hub.note_idle(&id, true) {
+                        call_peer(app, &id, "onIdle", json!({
+                            "id": id,
+                            "elapsedMs": idle["elapsedMs"].as_u64().unwrap_or(0),
+                        }));
+                    }
+                }
+                Some(idle) if idle.is_null() => {
+                    // 变了（之前待机，现在醒了）才推。
+                    if hub.note_idle(&id, false) {
+                        call_peer(app, &id, "onIdle", json!({ "id": id, "elapsedMs": null }));
+                    }
+                }
+                _ => {}
+            }
+            if let Some(anim) = value.get("anim") {
+                if anim.is_object() {
+                    let frame = json!({
+                        "id": id,
+                        "kind": anim["kind"].as_str().unwrap_or_default(),
+                        "on": anim["on"].as_bool().unwrap_or(false),
+                        "ms": anim["ms"].as_u64(),
+                        // 已经演了多久：对端靠它对齐进度（外部动作/睡觉姿态）。
+                        "elapsed": anim["elapsed"].as_u64(),
+                    });
+                    if hub.note_anim_if_changed(&id, &frame) {
+                        call_peer(app, &id, "onAnim", frame);
+                    }
+                }
+            }
+        }
+        "peerAnim" => {
+            let frame = json!({
+                "id": id,
+                "kind": value["kind"].as_str().unwrap_or("phone"),
+                "on": value["on"].as_bool().unwrap_or(false),
+                // 手动触发的长动作带时长：对端据此免疫键鼠打断并按此时长收尾。
+                "ms": value["ms"].as_u64(),
+            });
+            hub.note_anim(&id, &frame);
+            call_peer(app, &id, "onAnim", frame);
+        }
+        "peerTouch" => {
+            let frame = json!({
+                "id": id,
+                "target": value["target"].as_str().unwrap_or("peer"),
+                "kind": value["kind"].as_str().unwrap_or("rub"),
+                "x": value["x"].as_f64().unwrap_or(0.0),
+                "y": value["y"].as_f64().unwrap_or(0.0),
+                "on": value["on"].as_bool().unwrap_or(false),
+            });
+            // target=self：对方揉的是他自己的宠物，投给对方窗口演（那只宠物长什么样）。
+            // target=peer：对方揉的是**我这只**，要投给主窗，否则我会没感觉。
+            if frame["target"] == "peer" {
+                let _ = app.emit_to("main", "peer-touch", frame);
+            } else {
+                call_peer(app, &id, "onTouch", frame);
+            }
+        }
+        "peerOp" => {
+            call_peer(app, &id, "onOp", json!({ "id": id, "op": value["op"].as_str().unwrap_or("") }));
+        }
+        "peerBye" => hub.remove_peer(app, &id),
+        _ => {}
+    }
+}

@@ -126,6 +126,21 @@
             </fieldset>
             <p id="rest-reminder-rule">转椅摸鱼或偷偷玩手机时，重新计时。</p>
           </section>
+          <section aria-labelledby="room-title" id="room-section">
+            <h2 id="room-title">房间</h2>
+            <fieldset id="room-fields">
+              <label class="room-row">昵称<input type="text" id="room-nick" maxlength="20" autocomplete="off"></label>
+              <label class="room-row">房间码<input type="text" id="room-code" maxlength="32" autocomplete="off" placeholder="例如 yierbubu"></label>
+              <label class="switch-row" id="room-auto-row">
+                记住，下次自动加入
+                <input type="checkbox" id="room-auto" checked>
+              </label>
+              <div class="room-actions">
+                <button type="button" id="room-action">加入房间</button>
+              </div>
+            </fieldset>
+            <p class="field-hint" id="room-hint">加入后，房间里的人能看到你的桌宠在做什么</p>
+          </section>
           <section id="character-packs-panel" aria-labelledby="character-packs-title" hidden>
             <div class="switch-row pack-toolbar">
               <h2 id="character-packs-title">外置角色包</h2>

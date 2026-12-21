@@ -2,6 +2,7 @@ import './update.css';
 import { formatVersion, tauri, type UpdatePromptState } from './desktopApi';
 
 const versionEl = document.querySelector<HTMLParagraphElement>('#update-version')!;
+const forcedNoticeEl = document.querySelector<HTMLParagraphElement>('#forced-notice')!;
 const notesEl = document.querySelector<HTMLDivElement>('#update-notes')!;
 const progressBox = document.querySelector<HTMLElement>('#progress-box')!;
 const progressLabel = document.querySelector<HTMLSpanElement>('#progress-label')!;
@@ -10,7 +11,10 @@ const progressBar = document.querySelector<HTMLProgressElement>('#progress-bar')
 const errorEl = document.querySelector<HTMLParagraphElement>('#update-error')!;
 const ignoreVersionBtn = document.querySelector<HTMLButtonElement>('#btn-ignore-version')!;
 const ignoreBtn = document.querySelector<HTMLButtonElement>('#btn-ignore')!;
+const quitBtn = document.querySelector<HTMLButtonElement>('#btn-quit')!;
 const updateBtn = document.querySelector<HTMLButtonElement>('#btn-update')!;
+
+let autoInstallStarted = false;
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -24,11 +28,23 @@ function render(state: UpdatePromptState): void {
   notesEl.textContent = notes.length > 0 ? notes : '本次更新包含功能优化与问题修复。';
 
   const busy = state.phase === 'downloading' || state.phase === 'installing';
-  ignoreVersionBtn.hidden = !state.allowIgnoreVersion;
+  forcedNoticeEl.hidden = !state.forced;
+  forcedNoticeEl.textContent = state.forced ? '当前版本已不再受支持，请先完成更新再继续使用。' : '';
+  ignoreVersionBtn.hidden = state.forced || !state.allowIgnoreVersion;
   ignoreVersionBtn.disabled = busy;
+  ignoreBtn.hidden = state.forced;
   ignoreBtn.disabled = busy;
+  quitBtn.hidden = !state.forced;
+  quitBtn.disabled = busy;
   updateBtn.disabled = busy;
   updateBtn.textContent = state.phase === 'error' ? '重试更新' : '更新';
+
+  if (state.forced && state.phase === 'available' && !autoInstallStarted) {
+    autoInstallStarted = true;
+    void tauri?.core.invoke('install_pending_update').catch((error) => {
+      console.error('failed to install forced update', error);
+    });
+  }
 
   if (state.phase === 'downloading') {
     progressBox.hidden = false;
@@ -107,6 +123,11 @@ ignoreBtn.addEventListener('click', () => {
 ignoreVersionBtn.addEventListener('click', () => {
   if (!tauri || ignoreVersionBtn.disabled) return;
   void tauri.core.invoke('ignore_current_update_version').catch(console.error);
+});
+
+quitBtn.addEventListener('click', () => {
+  if (!tauri || quitBtn.disabled) return;
+  void tauri.core.invoke('quit_app').catch(console.error);
 });
 
 void init();

@@ -1,0 +1,99 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { attach } = require('../src/hub');
+
+/** 假 socket：只需要 hub / rooms 用到的几个成员。 */
+function fakeSocket() {
+  const handlers = {};
+  return {
+    OPEN: 1,
+    readyState: 1,
+    sent: [],
+    on(event, callback) { handlers[event] = callback; },
+    send(raw) { this.sent.push(JSON.parse(raw)); },
+    close() {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      handlers.close?.();
+    },
+    emit(frame) {
+      handlers.message?.(Buffer.from(JSON.stringify(frame)));
+    },
+    frames() { return this.sent.splice(0); },
+  };
+}
+
+function connect(socket) {
+  attach(socket, { onChange() {}, startedAt: Date.now() });
+  return socket;
+}
+
+let seq = 0;
+function freshRoom() {
+  seq += 1;
+  return `t-${process.pid}-${Date.now()}-${seq}`;
+}
+
+const baseState = {
+  t: 'state',
+  character: '一二',
+  keyboardLayout: '87',
+  hat: 'none',
+  selection: { packId: 'builtin', memberId: 'yier' },
+  idle: null,
+};
+
+test('动作进行中存下的 state 快照，在动作结束后不再把旧动作带给新进房间的人', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  // 动作进行中广播了一次 state（例如改了帽子），快照里带着 anim:on。
+  alice.emit({ ...baseState, anim: { kind: 'fishing', on: true, ms: 5000 } });
+  // 动作结束：旧客户端只发 anim off，不补 state。
+  alice.emit({ t: 'anim', kind: 'fishing', on: false });
+
+  const bob = connect(fakeSocket());
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  const frames = bob.frames();
+  const peerState = frames.find((f) => f.t === 'peerState' && f.id === 'alice');
+  assert.ok(peerState, '新人应该收到 alice 的 peerState');
+  assert.equal(peerState.anim, undefined, '旧动作不应留在 state 快照里');
+  assert.ok(!frames.some((f) => f.t === 'peerAnim' && f.kind === 'fishing' && f.on), '动作已结束，不应补发 on 帧');
+});
+
+test('动作进行中新进房间的人通过 lastAnim 拿到带剩余时长的当前动作', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  alice.emit({ ...baseState, anim: { kind: 'fishing', on: true, ms: 5000 } });
+  alice.emit({ t: 'anim', kind: 'fishing', on: true, ms: 5000 });
+
+  const bob = connect(fakeSocket());
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  const frames = bob.frames();
+  const peerState = frames.find((f) => f.t === 'peerState' && f.id === 'alice');
+  assert.ok(peerState);
+  assert.equal(peerState.anim, undefined);
+  const anim = frames.find((f) => f.t === 'peerAnim' && f.id === 'alice' && f.kind === 'fishing');
+  assert.ok(anim, '新人应收到当前动作');
+  assert.equal(anim.on, true);
+  assert.ok(anim.ms > 0 && anim.ms <= 5000, 'ms 应为剩余时长');
+});
+
+test('外部角色包动作 id 透传，不合法标识符丢帧并记事件', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  const bob = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  alice.frames();
+  bob.frames();
+
+  alice.emit({ t: 'anim', kind: 'hold_pose', on: true, ms: 900 });
+  alice.emit({ t: 'anim', kind: 'bad id!', on: true });
+  const got = bob.frames();
+  assert.ok(got.some((f) => f.t === 'peerAnim' && f.kind === 'hold_pose' && f.on === true));
+  assert.ok(!got.some((f) => f.kind === 'bad id!'));
+});

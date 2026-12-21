@@ -1,6 +1,6 @@
 {
   "name": "yierbubu",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,8 +8,10 @@
     "build": "tsc --noEmit && vite build",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "tauri:build:local": "APPLE_SIGNING_IDENTITY=\"YIERBUBU Dev\" tauri build",
     "ybpack:validate": "node scripts/ybpack.mjs validate",
-    "ybpack:pack": "node scripts/ybpack.mjs pack"
+    "ybpack:pack": "node scripts/ybpack.mjs pack",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",
