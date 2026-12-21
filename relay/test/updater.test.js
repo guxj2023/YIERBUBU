@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   updaterAliasName,
   updaterUpstreamName,
+  requestOrigin,
   rewriteUpdaterManifest,
 } = require('../src/updater');
 
@@ -80,5 +81,24 @@ test('没有分享码时不带查询串，没有 origin 时保留原地址', () 
   assert.equal(
     untouched.platforms['darwin-aarch64'].url,
     'https://github.com/o/r/releases/download/v1/YIERBUBU.app.tar.gz',
+  );
+});
+
+test('请求 origin 忽略网关写入的回环地址，回退到公开域名或显式配置', () => {
+  assert.equal(
+    requestOrigin({ headers: { host: 'pet-companion-relay.app.workbuddy.host', 'x-forwarded-host': '127.0.0.1' } }, {}),
+    'https://pet-companion-relay.app.workbuddy.host',
+  );
+  assert.equal(
+    requestOrigin({ headers: { host: '127.0.0.1:3000', 'x-forwarded-host': '127.0.0.1' } }, {}),
+    'https://pet-companion-relay.app.workbuddy.host',
+  );
+  assert.equal(
+    requestOrigin({ headers: { host: 'internal:3000', 'x-forwarded-host': 'relay.example.com' } }, {}),
+    'https://relay.example.com',
+  );
+  assert.equal(
+    requestOrigin({ headers: { host: '127.0.0.1:3000' } }, { RELAY_PUBLIC_ORIGIN: 'https://relay.example.com/' }),
+    'https://relay.example.com',
   );
 });
