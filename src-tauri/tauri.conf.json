@@ -70,19 +70,6 @@
       "center": true,
       "maximizable": false
     }, {
-      "label": "room",
-      "title": "一二和布布 · 房间",
-      "url": "room.html",
-      "create": false,
-      "visible": false,
-      "focus": false,
-      "skipTaskbar": true,
-      "width": 360,
-      "height": 400,
-      "resizable": false,
-      "center": true,
-      "maximizable": false
-    }, {
       "label": "update",
       "title": "一二和布布 · 发现新版本",
       "url": "update.html",
@@ -91,14 +78,14 @@
       "width": 420,
       "height": 340,
       "resizable": false,
-      "center": true,
+      "center": false,
       "maximizable": false,
       "minimizable": false
     }],
     "security": {
       "capabilities": [{
         "identifier": "desktop-pet",
-        "windows": ["main", "pet-menu", "settings", "room", "update", "peer", "peer-*"],
+        "windows": ["main", "pet-menu", "settings", "update", "peer", "peer-*"],
         "permissions": ["core:window:allow-start-dragging", "core:event:allow-listen", "core:event:allow-unlisten"]
       }]
     }

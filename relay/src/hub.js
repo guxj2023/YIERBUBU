@@ -177,7 +177,7 @@ function mirror(frameWatchers, member, frame) {
  *   onChange  —— 房间成员或操作流水变了，调用方据此推快照给状态页
  *   startedAt —— 服务启动时间，算 uptime 用
  */
-function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, version, clientIp, clientRegion }) {
+function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, version, clientIp, clientRegion, admin = true }) {
   let member = null;
 
   function drop() {
@@ -243,6 +243,12 @@ function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt,
     // 状态页连上来只订阅快照，不握手进房间，不会被当成桌宠成员。
     // frames:true 的话再把房间里的原始帧也转一份（镜像测试用）。
     if (frame.t === 'watch') {
+      // 快照里有成员 IP/归属地、操作流水和镜像原始帧，只给带管理员令牌的连接。
+      if (admin === false) {
+        socket.send(JSON.stringify({ t: 'error', error: 'admin required' }));
+        socket.close(4401, 'admin required');
+        return;
+      }
       if (frame.frames) onFrames?.(socket);
       else onWatch?.(socket);
       socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt, version) }));

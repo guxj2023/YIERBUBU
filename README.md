@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v0.2.0-f28ba6?style=flat-square" alt="Version v0.2.0" />
+    <img src="https://img.shields.io/badge/Version-v0.5.0-f28ba6?style=flat-square" alt="Version v0.5.0" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-c98660?style=flat-square&logo=tauri&logoColor=fff" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Frontend-TypeScript%20%2B%20Canvas%202D-583a2e?style=flat-square&logo=typescript&logoColor=fff" alt="TypeScript + Canvas 2D" />
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Ubuntu%20Xorg%20%7C%20Web%20%E9%A2%84%E8%A7%88-818cf8?style=flat-square" alt="Platform macOS, Windows, Ubuntu Xorg & Web" />
@@ -181,7 +181,7 @@
     <td width="50%" valign="top">
       <strong>🎛️ 独立设置窗口（右键角色 →「设置…」）</strong>
       <ul>
-        <li><strong>角色与配饰</strong>：导入、切换、卸载外置角色包并配置其自定义配饰；内置角色的帽子、耳机（型号与配色）、尺寸（<code>25%–150%</code> 预设档）与透明度（<code>10%–100%</code> 预设档，鼠标穿透时悬停自动淡化至最高 <code>50%</code>）以及陪伴房间都在桌宠右键菜单里调整</li>
+        <li><strong>角色与配饰</strong>：导入、切换、卸载外置角色包并配置其自定义配饰；内置角色的帽子、耳机（型号与配色）、尺寸（<code>25%–150%</code> 预设档）与透明度（<code>10%–100%</code> 预设档，鼠标穿透时悬停自动淡化至最高 <code>50%</code>）以及陪伴房间（在菜单里输入房间号与昵称直接加入，输入自动记忆、可勾选下次启动自动加入）都在桌宠右键菜单里调整；设置页「版本与更新」里可一键复制中继下载页链接或直接打开下载页，把桌宠推荐给朋友</li>
         <li><strong>窗口与启动</strong>：一键开关始终置顶、开机自启动；macOS 支持「在全屏应用上方显示」，Windows 支持以管理员身份运行与自启的<strong>游戏模式</strong></li>
         <li><strong>键鼠与交互</strong>：开关 3D 按键投影（默认关闭），自定义 <code>87 / 98 / 104 / 108</code> 键布局与键鼠正反方向</li>
         <li><strong>休息提醒</strong>：自定义提醒间隔与触发条件</li>

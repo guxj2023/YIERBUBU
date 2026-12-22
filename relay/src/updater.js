@@ -20,6 +20,15 @@ function updaterUpstreamName(name) {
   return ARTIFACT_SUFFIX.test(base) ? base : name;
 }
 
+/**
+ * 给浏览器直接下载安装包时用的 Content-Disposition：文件名用 GitHub 上的真实名字，
+ * 不能把中继对外加的 .bin 别名留给用户（否则保存成 xxx.dmg.bin 双击打不开）。
+ */
+function attachmentDisposition(name) {
+  const base = String(name || '').replace(/[\r\n"\\]/g, '_');
+  return `attachment; filename="${base}"`;
+}
+
 const DEFAULT_PUBLIC_ORIGIN = 'https://pet-companion-relay.app.workbuddy.host';
 
 function isLoopbackHost(host) {
@@ -92,6 +101,7 @@ function rewriteUpdaterManifest(manifest, origin, sharecode) {
 module.exports = {
   updaterAliasName,
   updaterUpstreamName,
+  attachmentDisposition,
   requestOrigin,
   manifestSharecode,
   rewriteUpdaterManifest,

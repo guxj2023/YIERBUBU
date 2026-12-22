@@ -19,8 +19,13 @@ const { IP2Region } = require('ip2region/node');
 
 const { attach } = require('./hub');
 const { broadcastOnline, memberCount, onlineCount, rooms, snapshot } = require('./rooms');
-const { manifestSharecode, requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
+const { attachmentDisposition, manifestSharecode, requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
 const { createReleaseProbe } = require('./release');
+const {
+  ADMIN_COOKIE, ADMIN_HEADER, cookieValue, isAdminRequest, isAdminToken, resolveAdminToken,
+} = require('./auth');
+const { buildDownloadFiles } = require('./download');
+const { resolvePublicFile } = require('./static');
 const { version: packageVersion } = require('../package.json');
 
 const port = Number(process.env.PORT || 3000);
@@ -30,6 +35,8 @@ const MAX_FRAME = 8 * 1024;
 const HEARTBEAT_MS = 35 * 1000; // 代理链路会悄悄断，靠心跳把死连接清掉
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
+// 未授权访问工作台时的空白页：没有可见文字、没有脚本、没有标题。
+const EMPTY_PAGE = '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title></title></head><body></body></html>';
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -85,6 +92,11 @@ const UPDATER_DIR = path.resolve(process.env.UPDATER_DIR || path.join(__dirname,
 const UPDATER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UPDATER_GITHUB_REPO = process.env.UPDATER_GITHUB_REPO || 'guxj2023/YIERBUBU';
 const releaseProbe = createReleaseProbe({ repo: UPDATER_GITHUB_REPO });
+// 工作台管理接口（/status、/push-update、/release、watch 订阅）要带的管理员令牌。
+const ADMIN_TOKEN = resolveAdminToken();
+// 下载页的安装包存在性探测（HEAD 回源 GitHub），按版本缓存 60 秒。
+const ASSET_PROBE_TTL_MS = 60_000;
+const assetProbe = { version: '', at: 0, available: {} };
 
 function updaterFilePath(name) {
   if (!UPDATER_NAME.test(name)) return null;
@@ -109,6 +121,7 @@ function serveUpdaterFile(req, res, file) {
   const headers = {
     'content-type': MIME[path.extname(file)] || 'application/octet-stream',
     'content-length': stat.size,
+    'content-disposition': attachmentDisposition(path.basename(file)),
     'cache-control': 'public, max-age=3600',
   };
   if (req.method === 'HEAD') {
@@ -120,14 +133,43 @@ function serveUpdaterFile(req, res, file) {
   fs.createReadStream(file).pipe(res);
 }
 
-async function fetchGithubUpdater(url, timeoutMs) {
+async function fetchGithubUpdater(url, timeoutMs, init = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    return await fetch(url, { redirect: 'follow', signal: controller.signal });
+    return await fetch(url, { redirect: 'follow', ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * 探测每个安装包在最新 Release 里是否存在。
+ * GitHub 的 /releases/latest/download/<name> 对不存在的资产会先 302 再回 404，
+ * 所以用 HEAD 跟随重定向，看最终状态码：404 视为「这次没出这个包」；
+ * 限流 / 超时等异常保留入口（点下载时再报明确错误）。
+ */
+async function installerAvailability(version, files) {
+  if (assetProbe.version === version && Date.now() - assetProbe.at < ASSET_PROBE_TTL_MS) {
+    return assetProbe.available;
+  }
+  const entries = await Promise.all(files.map(async ({ fileName }) => {
+    try {
+      const upstream = await fetchGithubUpdater(
+        `https://github.com/${UPDATER_GITHUB_REPO}/releases/latest/download/${encodeURIComponent(fileName)}`,
+        8_000,
+        { method: 'HEAD' },
+      );
+      if (upstream.body && typeof upstream.body.cancel === 'function') upstream.body.cancel().catch(() => {});
+      return [fileName, upstream.status !== 404];
+    } catch {
+      return [fileName, true];
+    }
+  }));
+  assetProbe.version = version;
+  assetProbe.at = Date.now();
+  assetProbe.available = Object.fromEntries(entries);
+  return assetProbe.available;
 }
 
 async function proxyUpdaterManifest(req, res) {
@@ -186,6 +228,7 @@ async function proxyUpdaterFile(req, res, name) {
   }
   const headers = {
     'content-type': upstream.headers.get('content-type') || MIME[path.extname(name)] || 'application/octet-stream',
+    'content-disposition': attachmentDisposition(name),
     'cache-control': 'public, max-age=3600',
   };
   const length = upstream.headers.get('content-length');
@@ -248,7 +291,38 @@ const server = http.createServer((req, res) => {
     }));
     return;
   }
+  if (url === '/download-info') {
+    // 公开下载页的数据：最新版本 + 三端安装包的中继下载地址（走 /updater 缓存代理）。
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('method not allowed');
+      return;
+    }
+    releaseProbe.get().then(async ({ release }) => {
+      if (!release) {
+        sendJson(res, 404, { ok: false, error: '暂无可下载的版本' });
+        return;
+      }
+      const origin = requestOrigin(req);
+      const sharecode = manifestSharecode(req);
+      const all = buildDownloadFiles(release.version, { origin, sharecode });
+      const available = await installerAvailability(release.version, all);
+      sendJson(res, 200, {
+        ok: true,
+        version: release.version,
+        pubDate: release.pubDate || '',
+        files: all.filter((file) => available[file.fileName] !== false),
+      });
+    }).catch((err) => {
+      sendJson(res, 502, { ok: false, error: err?.message || 'release probe failed' });
+    });
+    return;
+  }
   if (url === '/status') {
+    if (!isAdminRequest(req, ADMIN_TOKEN)) {
+      sendJson(res, 401, { ok: false, error: '需要管理员令牌' });
+      return;
+    }
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify(snapshot(startedAt, version)));
     return;
@@ -256,6 +330,10 @@ const server = http.createServer((req, res) => {
   if (url === '/push-update') {
     // 工作台「推送更新」按钮：向所有在线客户端广播当前最新版本。
     // 和 /status、/release 一样走 GET，避免托管网关对 POST 的限制。
+    if (!isAdminRequest(req, ADMIN_TOKEN)) {
+      sendJson(res, 401, { ok: false, error: '需要管理员令牌' });
+      return;
+    }
     if (req.method !== 'GET' && req.method !== 'POST') {
       res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
       res.end('method not allowed');
@@ -282,6 +360,10 @@ const server = http.createServer((req, res) => {
   }
   if (url === '/release') {
     // 最新客户端发布：给工作台右上角「客户端版本」和脚本确认发版结果用。
+    if (!isAdminRequest(req, ADMIN_TOKEN)) {
+      sendJson(res, 401, { ok: false, error: '需要管理员令牌' });
+      return;
+    }
     releaseProbe.get().then(({ release, checkedAt, stale, error }) => {
       sendJson(res, 200, {
         ok: true,
@@ -335,8 +417,18 @@ const server = http.createServer((req, res) => {
     res.end('method not allowed');
     return;
   }
-  const file = path.join(PUBLIC_DIR, url === '/' ? 'index.html' : url);
-  if (!file.startsWith(PUBLIC_DIR) || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
+  // 静态资源：根路径是管理员工作台，/download 是给朋友看的公开下载页（只有静态壳，
+  // 数据走 /download-info，不涉及任何成员信息）。路径先归一化再判断，
+  // 必须按归一化后的文件判断入口与边界（/./index.html、/download/../index.html 都要拦住）。
+  const { file, inside, isWorkbenchEntry } = resolvePublicFile(PUBLIC_DIR, url);
+  // 没有管理员令牌时，工作台页面只回一个空白 HTML 壳（200，给平台健康检查留根路径 HTML），
+  // 不弹窗、不加载任何工作台脚本/样式，页面上什么都看不到；数据接口另有令牌校验。
+  if (isWorkbenchEntry && !isAdminRequest(req, ADMIN_TOKEN)) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(EMPTY_PAGE);
+    return;
+  }
+  if (!inside || !fs.existsSync(file) || !fs.statSync(file).isFile()) {
     res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('not found');
     return;
@@ -351,6 +443,10 @@ wss.on('connection', (socket, req) => {
   socket.isAlive = true;
   // 平台的反代在前面，真实 IP 要从头部取；直连时退回 socket 地址。
   socket.clientIp = clientIp(req);
+  // 管理员令牌：浏览器工作台靠 Cookie（WebSocket 握手带不上自定义头），脚本可以用请求头。
+  const adminToken = cookieValue(req.headers.cookie, ADMIN_COOKIE)
+    || String(req.headers[ADMIN_HEADER] || '').trim();
+  const admin = isAdminToken(adminToken, ADMIN_TOKEN);
   socket.on('pong', () => {
     socket.isAlive = true;
   });
@@ -368,6 +464,7 @@ wss.on('connection', (socket, req) => {
     version,
     clientIp: socket.clientIp,
     clientRegion: socket.clientRegion,
+    admin,
   });
 });
 

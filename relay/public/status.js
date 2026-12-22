@@ -2,7 +2,9 @@
 // 渲染归 tester.js —— 房间是容器，里面既有真实成员（只读卡片）也有虚拟用户
 // （带按钮的控制卡），两份 DOM 必须长在同一棵树上，所以只有它能画。
 
-import { human, sharecode, socketUrl } from './shared.js';
+import { human, initAdminToken, sharecode, socketUrl } from './shared.js';
+
+initAdminToken();
 
 const els = {
   rooms: document.getElementById('s-rooms'),
@@ -149,6 +151,12 @@ export function render(data) {
 async function tick() {
   try {
     const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
+    if (res.status === 401) {
+      // 令牌失效：重新加载会回到服务端的空白页
+      location.reload();
+      return;
+    }
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     render(await res.json());
   } catch {
     setHint('error', '读取失败');
@@ -165,6 +173,12 @@ function watch() {
     try {
       const frame = JSON.parse(event.data);
       if (frame.t === 'snapshot') render(frame.data);
+      // 没有管理员令牌：工作台不再展示，直接重新加载（服务端只回空白页）。
+      if (frame.t === 'error') {
+        live = false;
+        socket.close();
+        location.reload();
+      }
     } catch { /* 忽略坏帧 */ }
   };
   socket.onclose = () => {

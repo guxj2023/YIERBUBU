@@ -4,7 +4,10 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{async_runtime, AppHandle, Emitter, Manager, State, Url, WebviewWindowBuilder};
+use tauri::{
+    async_runtime, AppHandle, Emitter, Manager, PhysicalPosition, State, Url, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::desktop::{self, Desktop, UpdateMode};
@@ -242,6 +245,57 @@ fn emit_update_state(app: &AppHandle, state: &UpdatePromptState) {
     }
 }
 
+/// 更新提示在屏幕上的落点（物理像素）。普通提醒像通知一样贴主屏工作区右下角（留 16 逻辑像素边距）；
+/// 强制更新是必须处理的弹窗，仍然居中。`area` = (x, y, width, height)。
+fn prompt_position(
+    area: (i32, i32, u32, u32),
+    window_size: (u32, u32),
+    scale: f64,
+    bottom_right: bool,
+) -> PhysicalPosition<i32> {
+    let (area_x, area_y, area_width, area_height) = area;
+    let (width, height) = (window_size.0 as i32, window_size.1 as i32);
+    let (x, y) = if bottom_right {
+        let margin = (16.0 * scale).round() as i32;
+        (
+            area_x + (area_width as i32 - width - margin).max(0),
+            area_y + (area_height as i32 - height - margin).max(0),
+        )
+    } else {
+        (
+            area_x + ((area_width as i32 - width) / 2).max(0),
+            area_y + ((area_height as i32 - height) / 2).max(0),
+        )
+    };
+    PhysicalPosition::new(x, y)
+}
+
+/// 把更新窗放进主屏工作区：普通更新右下角，强制更新居中。按实际外框尺寸算，标题栏也留在屏幕内。
+fn place_update_window(window: &WebviewWindow, bottom_right: bool) -> tauri::Result<()> {
+    let monitor = window
+        .primary_monitor()?
+        .or_else(|| window.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let size = window.outer_size()?;
+    let target = prompt_position(
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        ),
+        (size.width, size.height),
+        monitor.scale_factor(),
+        bottom_right,
+    );
+    #[cfg(target_os = "macos")]
+    let target = target.to_logical::<f64>(monitor.scale_factor());
+    window.set_position(target)
+}
+
 fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let manager = app.state::<UpdaterManager>();
     let forced = manager.forced_pending();
@@ -253,6 +307,7 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("update") {
         window.set_always_on_top(forced)?;
         window.unminimize()?;
+        let _ = place_update_window(&window, !forced);
         window.show()?;
         return window.set_focus();
     }
@@ -267,6 +322,7 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let window = WebviewWindowBuilder::from_config(app, config)?
         .always_on_top(forced)
         .build()?;
+    let _ = place_update_window(&window, !forced);
     window.show()?;
     window.set_focus()
 }
@@ -720,6 +776,18 @@ pub fn on_update_window_destroyed(app: &AppHandle) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn places_update_prompt_bottom_right_or_center() {
+        let area = (0, 0, 1440, 900);
+        let size = (440, 380);
+        assert_eq!(prompt_position(area, size, 1.0, true), PhysicalPosition::new(984, 504));
+        assert_eq!(prompt_position(area, size, 2.0, true), PhysicalPosition::new(968, 488));
+        assert_eq!(prompt_position(area, size, 1.0, false), PhysicalPosition::new(500, 260));
+        // 副屏原点不在 (0,0) 也一样按工作区偏移；窗口比工作区大时不出现负坐标。
+        assert_eq!(prompt_position((1920, 30, 1440, 900), size, 1.0, true), PhysicalPosition::new(2904, 534));
+        assert_eq!(prompt_position(area, (2000, 1200), 1.0, true), PhysicalPosition::new(0, 0));
+    }
 
     #[test]
     fn normalizes_version_prefix() {

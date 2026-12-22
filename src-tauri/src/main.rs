@@ -22,6 +22,7 @@ mod net;
 mod peer_windows;
 mod hat;
 mod group_drag;
+mod share;
 mod updater;
 
 fn main() {
@@ -98,8 +99,9 @@ fn main() {
             desktop::load_character_pack,
             desktop::set_autostart,
             desktop::open_pet_settings,
-            desktop::open_pet_room,
             desktop::open_pet_menu,
+            share::copy_text,
+            share::open_download_page,
             desktop::start_pet_dragging,
             updater::check_for_updates,
             updater::get_update_state,
@@ -120,6 +122,7 @@ fn main() {
             net::commands::join_companion,
             net::commands::leave_companion,
             net::commands::set_companion_auto_join,
+            net::commands::save_companion_draft,
             net::commands::send_companion_touch,
             net::commands::send_companion_anim,
             net::commands::set_companion_idle,
@@ -131,6 +134,8 @@ fn main() {
             desktop::fit_pet_menu,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::close_pet_menu,
+            #[cfg(any(windows, target_os = "macos"))]
+            desktop::apply_pet_menu_action,
             #[cfg(target_os = "macos")]
             desktop::set_macos_input,
         ])

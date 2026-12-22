@@ -56,13 +56,13 @@ const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Companion {
-    /// 下次启动自动加入 `room`。设置页那个「记住，下次自动加入」，**默认是开的**：
-    /// 新装会直接回到 `DEFAULT_ROOM`，之后回到你最后待的那一间；取消勾选才不自动进。
+    /// 下次启动自动加入 `room`，**默认是开的**：新装会直接回到 `DEFAULT_ROOM`，
+    /// 之后回到你最后填的那一间；取消勾选才不自动进。房间码为空时启动只在线。
     pub auto_join: bool,
     /// 自己本机的身份，首次保存时生成，之后不变。
     pub id: String,
     pub addr: String,
-    /// 记住的房间码。设置页填的就是它；点「退出房间」不清空，方便再点回去。
+    /// 记住的房间码（右键菜单「房间」子菜单输入框）。点「退出房间」不清空，方便再点回去。
     pub room: String,
     pub nickname: String,
 }
@@ -107,10 +107,8 @@ impl Companion {
         if self.id.is_empty() {
             self.id = new_id();
         }
-        // 没有房间可记的时候，「自动加入」没有意义 —— 否则启动会去连一个空房间。
-        if self.room.is_empty() {
-            self.auto_join = false;
-        }
+        // 房间码为空时保留「自动加入」的勾选：用户只是还没填完房间，
+        // 填上之后下次启动照样自动进；真正的进房条件是 auto_join && !room.is_empty()。
         self
     }
 
@@ -123,6 +121,20 @@ impl Companion {
         }
         Ok(())
     }
+}
+
+/// 右键菜单「房间」子菜单要的全部状态：草稿（输入框）+ 当前会话实际身份。
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomMenuStatus {
+    pub room: String,
+    pub nickname: String,
+    pub auto_join: bool,
+    pub joined: bool,
+    pub connected: bool,
+    /// 当前会话实际加入的房间 / 昵称；没加入时为空串。输入框改了但还没点「重新加入」时和草稿不同。
+    pub joined_room: String,
+    pub joined_nickname: String,
 }
 
 /// 角色选择（支持外部角色包）：{packId, memberId}。
@@ -194,6 +206,10 @@ pub struct CompanionView {
 pub struct Hub {
     path: PathBuf,
     config: Mutex<Companion>,
+    /// 当前连接会话用的配置快照：`restart` 时从 `config` 拍下（默认昵称也在那时定成角色名）。
+    /// 输入框草稿（room / nickname）边输边存进 `config`，但不影响已经连上的会话，
+    /// 否则改一个字就会在断线重连时把连接带进另一个房间。
+    active: Mutex<Companion>,
     outbound: Mutex<Option<mpsc::UnboundedSender<String>>>,
     /// 每次重新配置就 +1，旧任务看到代数变了会自己退出。
     generation: Mutex<u64>,
@@ -304,16 +320,20 @@ impl Hub {
             .map(|p| p.character.clone())
     }
 
-    /// 右键菜单「房间」子菜单用：记住的房间码、昵称、自动加入、是否已加入、是否已连上。
-    pub fn room_menu_status(&self) -> (String, String, bool, bool, bool) {
+    /// 右键菜单「房间」子菜单用：输入框草稿 + 当前会话实际加入的房间/昵称。
+    pub fn room_menu_status(&self) -> RoomMenuStatus {
         let config = self.config.lock().unwrap().clone();
-        (
-            config.room,
-            config.nickname,
-            config.auto_join,
-            *self.joined.lock().unwrap(),
-            self.outbound.lock().unwrap().is_some(),
-        )
+        let active = self.active.lock().unwrap().clone();
+        let joined = *self.joined.lock().unwrap();
+        RoomMenuStatus {
+            room: config.room,
+            nickname: config.nickname,
+            auto_join: config.auto_join,
+            joined,
+            connected: self.outbound.lock().unwrap().is_some(),
+            joined_room: if joined { active.room } else { String::new() },
+            joined_nickname: if joined { active.nickname } else { String::new() },
+        }
     }
 
     /// 给窗口布局用：当前房间里都有谁。
@@ -560,6 +580,7 @@ pub fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let joined = config.auto_join && !config.room.is_empty();
     app.manage(Hub {
         path,
+        active: Mutex::new(config.clone()),
         config: Mutex::new(config),
         outbound: Mutex::new(None),
         generation: Mutex::new(0),
@@ -592,6 +613,7 @@ mod tests {
         Hub {
             path: std::env::temp_dir().join("yb-companion-regression.json"),
             config: Mutex::new(Companion::default()),
+            active: Mutex::new(Companion::default()),
             outbound: Mutex::new(None),
             generation: Mutex::new(0),
             peers: Mutex::new(Vec::new()),
@@ -632,13 +654,14 @@ mod tests {
         assert!(fresh.auto_join, "默认应该勾着「记住」");
     }
 
-    /// 没有房间可记时，「自动加入」自动关掉 —— 否则启动会去连一个空房间。
+    /// 房间码清空时保留「自动加入」的勾选（只是还没填房间），但启动不会进空房间。
     #[test]
-    fn empty_room_clears_auto_join() {
+    fn empty_room_keeps_auto_join_but_stays_online() {
         let config = Companion { room: "   ".into(), auto_join: true, ..Companion::default() }
             .normalized();
         assert!(config.room.is_empty());
-        assert!(!config.auto_join);
+        assert!(config.auto_join);
+        assert!(!(config.auto_join && !config.room.is_empty()));
     }
 
     /// 回归：调用方持有 config 锁时再调用 save，旧实现会在 save 内部二次加锁直接死锁。

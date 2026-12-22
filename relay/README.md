@@ -8,13 +8,18 @@
 ```
 relay/
   src/
-    server.js    HTTP + WebSocket 入口：静态页、/health、/status、/release、心跳
+    server.js    HTTP + WebSocket 入口：静态页、/health、/status、/release、/download、心跳
     hub.js       帧分发：HANDLERS 表驱动，每种帧一个 handler
     rooms.js     房间与成员：加入、离开、广播、操作流水、快照
     protocol.js  协议字段表与解析/整理，net/ 和这里必须对齐
     release.js   最新客户端发布探测：回源 GitHub latest.json，带 TTL 缓存给 /release 用
+    download.js  公开下载页的安装包列表与中继下载地址（三端安装包命名）
+    auth.js      工作台管理员令牌：解析与校验（请求头 / Cookie / 查询参数）
+    static.js    静态资源路径归一化与 Public 目录边界判断（工作台入口门禁）
   public/
-    index.html   工作台页面
+    index.html   工作台页面（管理员）
+    download.html 公开下载页（给朋友看的静态页，数据走 /download-info）
+    app-icon.png 下载页用的应用图标
     status.js    状态渲染 + WebSocket 订阅（轮询兜底）
     tester.js    虚拟用户测试入口
     memberCard.js 成员卡渲染（状态页和测试台共用）
@@ -108,12 +113,38 @@ npm start            # 默认 3000，可用 PORT 改
 
 | 路径 | 用途 |
 |---|---|
-| `/` | 工作台页面 |
+| `/` | 工作台页面；未带管理员令牌时只返回空白 HTML 壳（200，无文字无脚本），见下节 |
+| `/download` | 公开下载页：给朋友打开的静态页，列出最新版本三端安装包，不涉及任何成员信息 |
+| `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按版本缓存 60 秒探测 Release 里实际存在的包（`HEAD` 回源 GitHub，404 的跳过） |
 | `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
-| `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用；也带 `version`/`startedAt`，工作台右上角据此显示中继版本与启动时间） |
-| `/release` | 最新客户端发布信息：`{ok, version, pubDate, minSupportedVersion, notes, platforms, checkedAt, stale}`；回源 GitHub 最新 Release 的 `latest.json`，服务端缓存 60 秒（失败 10 秒后重试）；仓库还没发过 Release 时 `version` 为 `null`，回源失败且无历史结果时返回 `502`。工作台右上角「客户端 vX.Y.Z · MM-DD」读的就是它 |
+| `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用；也带 `version`/`startedAt`，工作台右上角据此显示中继版本与启动时间）；需要管理员令牌 |
+| `/release` | 最新客户端发布信息：`{ok, version, pubDate, minSupportedVersion, notes, platforms, checkedAt, stale}`；回源 GitHub 最新 Release 的 `latest.json`，服务端缓存 60 秒（失败 10 秒后重试）；仓库还没发过 Release 时 `version` 为 `null`，回源失败且无历史结果时返回 `502`。工作台右上角「客户端 vX.Y.Z · MM-DD」读的就是它；需要管理员令牌 |
+| `/push-update` | 向所有在线客户端广播最新版本提示；需要管理员令牌 |
 | `/updater/latest.json` | 桌面端自动更新清单（Tauri updater）：实时回源 GitHub 最新 Release；仓库还没发过 Release 时返回 `204`（客户端视为暂无更新）。清单里的下载地址会改写成中继自身 origin，优先取非回环的 `Host` / `X-Forwarded-Host`；两者都是回环地址时回退到 `https://pet-companion-relay.app.workbuddy.host`，也可用 `RELAY_PUBLIC_ORIGIN` 显式覆盖 |
-| `/updater/<文件名>.bin` | 自动更新安装包与 `.sig` 的对外别名；`GET`/`HEAD` 公开下载，本地无缓存时回源 GitHub 并落盘缓存 |
+| `/updater/<文件名>.bin` | 自动更新安装包、`.sig` 与下载页安装包的对外别名；`GET`/`HEAD` 公开下载，本地无缓存时回源 GitHub 并落盘缓存；响应带 `Content-Disposition`（真实文件名，不带 `.bin`） |
+
+## 公开下载页与管理员令牌
+
+**下载页 `/download`** 给拿到链接的朋友用：页面只有静态壳，脚本请求 `/download-info` 拿到最新版本号和三端安装包的
+中继下载地址（`/updater/<别名>.bin?sharecode=...`），点下载走中继代理缓存，不需要访问 GitHub；页面不链接工作台，
+也不展示任何在线成员信息。设置页「推荐给朋友」复制的就是 `https://<中继域名>/download?sharecode=<分享码>`。
+
+**为什么还需要管理员令牌**：中继域名和分享码本来就装在每个客户端里（客户端要靠它连中继和自动更新），所以
+「知道域名」挡不住任何已装客户端的用户；只靠 sharecode，拿到链接的普通用户把路径从 `/download` 改成 `/` 就能
+打开工作台、看 `/status` 里的成员 IP/归属地与操作流水、甚至点「推送更新」。因此：
+
+- `/status`、`/push-update`、`/release` 与 WebSocket `watch` 订阅都要管理员令牌；
+- 令牌来源（任一）：请求头 `x-relay-admin`、Cookie `relay_admin`、查询参数 `admin`（或 `token`，本地调试用；
+  线上网关会剥掉 query）；
+- 服务端优先读环境变量 `RELAY_ADMIN_TOKEN`，没配时用 `relay/src/auth.js` 里的内置默认值。仓库是公开的，
+  内置默认值只能挡住顺手点开工作台的普通用户，不要当成强安全边界；部署平台能配环境变量时请设置
+  `RELAY_ADMIN_TOKEN`（设置后内置默认值立即失效）；
+- 没有令牌访问 `/`（或 `/index.html`）只返回空白 HTML 页（200 空壳、无标题无脚本、不弹窗），页面上什么都看不到
+  （保留 200 HTML 是为了平台健康检查仍能探测根路径）；`/status`、`/push-update`、`/release` 仍返回 401。
+- 管理员直接打开 `https://<中继域名>/?sharecode=<分享码>&admin=<令牌>`：服务端按 query 放行页面，页面脚本把令牌
+  写进 Cookie（`relay_admin`，一年）；之后普通书签打开 `/` 即可（fetch 与 WebSocket 握手都自动带 Cookie），
+  换设备或清 Cookie 后再带一次 `admin`。页面内请求遇到 401 会刷新回空白页；
+- `/download`、`/download-info`、`/updater/*`、`/health` 保持公开（仍受网关 sharecode 保护）。
 
 ## 自动更新产物托管
 

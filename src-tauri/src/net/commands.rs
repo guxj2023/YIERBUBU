@@ -76,6 +76,22 @@ pub fn set_companion_auto_join(
     apply_companion(&app, &hub, next, false)
 }
 
+/// 自动记住输入框里的房间码 / 昵称：只落盘，不重连、不影响当前已连上的会话
+/// （会话身份是 `restart` 时拍下的快照，草稿随便改，断线重连也不会被带进别的房间）。
+#[tauri::command]
+pub fn save_companion_draft(
+    app: AppHandle,
+    hub: State<'_, Hub>,
+    room: String,
+    nickname: String,
+) -> Result<(), String> {
+    let mut next = hub.config.lock().unwrap().clone();
+    next.room = room.trim().to_owned();
+    next.nickname = nickname.trim().to_owned();
+    apply_companion(&app, &hub, next, false)?;
+    Ok(())
+}
+
 /// 长待机状态。`elapsed_ms` 为 None 表示不再待机。
 ///
 /// 和 `send_companion_anim` 分开：待机是状态，不是动作。协议里传的是

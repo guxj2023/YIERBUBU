@@ -36,7 +36,13 @@ pub(super) fn restart(app: &AppHandle) {
     };
     *hub.outbound.lock().unwrap() = None;
     hub.clear_peers(app);
-    let config = hub.config.lock().unwrap().clone();
+    let mut config = hub.config.lock().unwrap().clone();
+    // 会话身份在重连/broadcast 时冻结：之后输入框草稿怎么改，都不影响这次连接的房间和昵称。
+    // 空昵称也在这里落成当前角色名，菜单据此判断输入有没有改成别的。
+    if config.nickname.is_empty() {
+        config.nickname = local_character(app);
+    }
+    *hub.active.lock().unwrap() = config.clone();
     if !config.addr.trim().is_empty() {
         let app = app.clone();
         tauri::async_runtime::spawn(async move { run_client(app, generation).await });
@@ -83,9 +89,10 @@ fn alive(app: &AppHandle, generation: u64) -> bool {
         .unwrap_or(false)
 }
 
+/// 当前连接会话的配置快照（不是 `config` 里的输入框草稿）。
 fn current_config(app: &AppHandle) -> Option<Companion> {
     app.try_state::<Hub>()
-        .map(|hub| hub.config.lock().unwrap().clone())
+        .map(|hub| hub.active.lock().unwrap().clone())
 }
 
 async fn client_session(

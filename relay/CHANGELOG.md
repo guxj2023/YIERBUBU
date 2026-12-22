@@ -3,6 +3,20 @@
 中继版本独立于桌面客户端：版本号见 `relay/package.json`，发版时打 `relay-vX.Y.Z` tag。
 客户端更新日志只写客户端可见变化；中继改动记录在这里。
 
+## 0.4.1 - 2026-12-22
+
+### 变更
+- 未带管理员令牌访问工作台 `/`（或 `/index.html`）只返回空白 HTML 壳（200，无标题、无文字、无脚本），不再输出工作台页面结构，也不再弹窗要令牌；`/status`、`/push-update`、`/release` 仍是 401，`watch` 订阅仍是 error + 4401。
+- 去掉了工作台前端的 401 弹窗与 `authFetch`；管理员凭 `?admin=<令牌>` 打开一次后由页面脚本写入 `relay_admin` Cookie，后续普通书签直接可用；页面内请求遇到 401 会刷新回空白页。
+- 工作台静态入口先做路径归一化再判断令牌（`/./index.html`、`/download/../index.html` 等变体不再绕过空白页），并收紧 Public 目录边界判断。
+
+## 0.4.0 - 2026-12-22
+
+### 新增
+- 公开下载页 `/download` 与数据接口 `/download-info`：列出最新版本三端安装包（macOS dmg / Windows exe / Linux deb），下载地址走中继 `/updater` 代理缓存，朋友无需访问 GitHub；自动标出「适合这台电脑」的系统。
+- 管理员令牌：`/status`、`/push-update`、`/release` 与 WebSocket `watch` 订阅都要带令牌（请求头 `x-relay-admin`、Cookie `relay_admin` 或查询参数 `admin`）；可用环境变量 `RELAY_ADMIN_TOKEN` 覆盖内置默认值。工作台页面遇到 401 时提示输入一次并记在设备上。
+- 安装包下载响应带 `Content-Disposition`（真实文件名），浏览器直接保存不会再存成 `.bin` 别名。
+
 ## 0.3.0 - 2026-12-22
 
 ### 新增

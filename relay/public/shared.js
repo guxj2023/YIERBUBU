@@ -100,3 +100,24 @@ export function sharecode() {
   }
   return cachedSharecode;
 }
+
+// 工作台管理员令牌：地址栏 ?admin= 打开工作台时写入 Cookie，
+// 之后页面里的 fetch 与 WebSocket 握手自动带上；服务端据此放行工作台页面与数据接口。
+// 没有令牌访问工作台时服务端只回空白页，不弹窗、不显示任何内容。
+const ADMIN_KEY = 'relay_admin';
+let adminCheckedUrl = false;
+
+function saveAdminToken(token) {
+  const clean = String(token || '').trim();
+  if (!clean) return;
+  const secure = location.protocol === 'https:' ? '; Secure' : '';
+  document.cookie = ADMIN_KEY + '=' + encodeURIComponent(clean) + '; path=/; max-age=31536000; SameSite=Lax' + secure;
+}
+
+/** 地址栏带 ?admin= 时写入 Cookie（只处理一次）。 */
+export function initAdminToken() {
+  if (adminCheckedUrl) return;
+  adminCheckedUrl = true;
+  const fromUrl = new URLSearchParams(location.search).get('admin') || '';
+  if (fromUrl) saveAdminToken(fromUrl);
+}

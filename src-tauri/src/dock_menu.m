@@ -165,3 +165,14 @@ void set_pet_overlay(NSWindow *window, bool enabled, bool isSettings) {
     }
     window.collectionBehavior = behavior;
 }
+
+
+// 把邀请文案写进系统剪贴板（主线程调用；WebView 的 Clipboard API 在自定义协议下不稳定）。
+void pet_copy_text(const char *text) {
+    if (text == NULL) return;
+    NSString *value = [NSString stringWithUTF8String:text];
+    if (value == nil) return;
+    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+    [pasteboard clearContents];
+    [pasteboard setString:value forType:NSPasteboardTypeString];
+}

@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const {
   updaterAliasName,
   updaterUpstreamName,
+  attachmentDisposition,
   requestOrigin,
   manifestSharecode,
   rewriteUpdaterManifest,
@@ -109,4 +110,17 @@ test('清单分享码：网关剥掉 query 时回退到默认分享码，可用 
   assert.equal(manifestSharecode({ url: '/updater/latest.json?sharecode=ABC' }, {}), 'ABC');
   assert.equal(manifestSharecode({ url: '/updater/latest.json' }, { RELAY_SHARE_CODE: ' ENV ' }), 'ENV');
   assert.equal(manifestSharecode({}, {}), 'VCYXUQH3BT');
+});
+
+test('下载响应头用真实文件名，不把 .bin 别名留给用户', () => {
+  assert.equal(
+    attachmentDisposition('YIERBUBU_0.4.2_universal.dmg'),
+    'attachment; filename="YIERBUBU_0.4.2_universal.dmg"',
+  );
+  assert.equal(
+    attachmentDisposition('YIERBUBU_0.4.2_x64-setup.exe'),
+    'attachment; filename="YIERBUBU_0.4.2_x64-setup.exe"',
+  );
+  assert.equal(attachmentDisposition('a"b\r\nc'), 'attachment; filename="a_b__c"');
+  assert.equal(attachmentDisposition(''), 'attachment; filename=""');
 });

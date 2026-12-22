@@ -10,39 +10,64 @@
   <!-- WebKit can paint before the module knows the direction and character. Keep layout measurable. -->
   <div class="menu-stage" id="menu-stage" style="visibility: hidden">
     <!-- 对方窗口右键：只给互动，不给设置/退出。peerId 非空时 petMenu.ts 切到这个面板。 -->
-    <div role="menu" aria-label="和对方互动" class="menu-panel menu-root" id="menu-peer" hidden>
+    <div role="menu" aria-label="和对方互动" class="menu-panel menu-root" id="menu-peer" tabindex="-1" hidden>
       <button role="menuitem" type="button" data-touch="rub">揉揉头</button>
       <button role="menuitem" type="button" data-touch="pinch">捏捏脸</button>
       <button role="menuitem" type="button" data-touch="headStack">叠叠乐</button>
     </div>
-    <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root">
+    <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root" tabindex="-1">
+      <!-- 房间是主打功能：直接放在根菜单顶部，不再收进二级菜单 -->
+      <div class="menu-room" id="room-section" aria-label="房间">
+        <div class="room-head">
+          <div class="menu-note" id="room-note">—</div>
+          <button role="menuitem" type="button" class="room-leave" id="room-leave" hidden>退出房间</button>
+        </div>
+        <div class="room-group">
+          <label class="room-field" for="room-code">
+            <span class="menu-field-label">房间号</span>
+            <span class="menu-text-field">
+              <input class="menu-text-input" id="room-code" type="text" maxlength="32" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="例如 yierbubu">
+            </span>
+          </label>
+          <label class="room-field" for="room-nick">
+            <span class="menu-field-label">昵称</span>
+            <span class="menu-text-field">
+              <input class="menu-text-input" id="room-nick" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="默认用角色名">
+            </span>
+          </label>
+          <button role="menuitemcheckbox" type="button" class="menu-toggle room-auto" id="room-auto" aria-checked="false" title="下次启动时自动加入这个房间">
+            <span>自动加入房间</span>
+            <span class="menu-toggle-switch" aria-hidden="true"></span>
+          </button>
+        </div>
+        <button role="menuitem" type="button" id="room-join" class="room-primary">加入房间</button>
+      </div>
+      <hr>
       <button role="menuitem" type="button" data-action="settings">设置…</button>
       <hr>
       <button role="menuitem" type="button" data-action="switchCharacter" id="switch-character">让布布交班</button>
       <button role="menuitem" type="button" class="has-submenu" id="hat-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>帽子</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
       <button role="menuitem" type="button" class="has-submenu" id="headphones-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>耳机</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
-      </button>
-      <button role="menuitem" type="button" class="has-submenu" id="room-trigger" aria-haspopup="menu" aria-expanded="false">
-        <span>房间</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
-      </button>
-      <button role="menuitem" type="button" class="has-submenu" id="interact-trigger" aria-haspopup="menu" aria-expanded="false">
-        <span>互动</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
       <button role="menuitem" type="button" class="has-submenu" id="scale-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>尺寸</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
       <button role="menuitem" type="button" class="has-submenu" id="opacity-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>透明度</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
+      <hr>
+      <button role="menuitem" type="button" class="has-submenu" id="interact-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>互动</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
+      </button>
+      <hr>
       <button role="menuitem" type="button" data-action="hide">隐藏桌宠</button>
       <button role="menuitem" type="button" data-action="pause" id="pause">暂停键鼠响应</button>
       <button role="menuitem" type="button" data-action="enablePassThrough">开启鼠标穿透</button>
@@ -53,41 +78,71 @@
     <div role="menu" aria-label="互动分类" class="menu-panel menu-level-2" id="submenu-interact" hidden>
       <button role="menuitem" type="button" class="has-submenu" data-category="eat" aria-haspopup="menu" aria-expanded="false">
         <span>吃点啥</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
       <button role="menuitem" type="button" class="has-submenu" data-category="drink" aria-haspopup="menu" aria-expanded="false">
         <span>喝点啥</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
       <button role="menuitem" type="button" class="has-submenu" data-category="do" aria-haspopup="menu" aria-expanded="false">
         <span>做点啥</span>
-        <span class="submenu-arrow" aria-hidden="true">▸</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
     </div>
 
     <div role="menu" aria-label="帽子" class="menu-panel menu-level-2" id="submenu-hat" hidden>
-      <button role="menuitemradio" type="button" data-hat="none" aria-checked="true">不戴</button>
-      <button role="menuitemradio" type="button" data-hat="huangdi" aria-checked="false">皇上帽</button>
-      <button role="menuitemradio" type="button" data-hat="mian" aria-checked="false">帝王帽</button>
-      <button role="menuitemradio" type="button" data-hat="beanie" aria-checked="false">毛线帽</button>
-      <button role="menuitemradio" type="button" data-hat="crown" aria-checked="false">皇冠</button>
-      <button role="menuitemradio" type="button" data-hat="graduation" aria-checked="false">学士帽</button>
-      <button role="menuitemradio" type="button" data-hat="santa" aria-checked="false">圣诞帽</button>
-      <button role="menuitemradio" type="button" data-hat="wizard" aria-checked="false">魔法帽</button>
-      <button role="menuitemradio" type="button" data-hat="magician" aria-checked="false">魔术帽</button>
+      <button role="menuitemcheckbox" type="button" class="menu-toggle" id="hat-toggle" aria-checked="false">
+        <span>戴帽子</span>
+        <span class="menu-toggle-switch" aria-hidden="true"></span>
+      </button>
+      <div class="menu-accessory-options" id="hat-options" hidden>
+        <div class="menu-group-label" role="presentation">款式</div>
+        <button role="menuitemradio" type="button" data-hat="huangdi" aria-checked="false">皇上帽</button>
+        <button role="menuitemradio" type="button" data-hat="mian" aria-checked="false">帝王帽</button>
+        <button role="menuitemradio" type="button" data-hat="beanie" aria-checked="false">毛线帽</button>
+        <button role="menuitemradio" type="button" data-hat="crown" aria-checked="false">皇冠</button>
+        <button role="menuitemradio" type="button" data-hat="graduation" aria-checked="false">学士帽</button>
+        <button role="menuitemradio" type="button" data-hat="santa" aria-checked="false">圣诞帽</button>
+        <button role="menuitemradio" type="button" data-hat="wizard" aria-checked="false">魔法帽</button>
+        <button role="menuitemradio" type="button" data-hat="magician" aria-checked="false">魔术帽</button>
+      </div>
     </div>
 
-    <div role="menu" aria-label="耳机" class="menu-panel menu-level-2" id="submenu-headphones" hidden></div>
-
-    <div role="menu" aria-label="房间" class="menu-panel menu-level-2" id="submenu-room" hidden>
-      <div class="menu-note" id="room-note">—</div>
-      <button role="menuitem" type="button" data-action="roomSettings">房间设置…</button>
-      <button role="menuitem" type="button" data-action="leaveRoom" id="room-leave">退出房间</button>
+    <div role="menu" aria-label="耳机" class="menu-panel menu-level-2" id="submenu-headphones" hidden>
+      <button role="menuitemcheckbox" type="button" class="menu-toggle" id="headphones-toggle" aria-checked="false">
+        <span>戴耳机</span>
+        <span class="menu-toggle-switch" aria-hidden="true"></span>
+      </button>
+      <div class="menu-accessory-options" id="headphones-options" hidden></div>
     </div>
 
-    <div role="menu" aria-label="尺寸" class="menu-panel menu-level-2" id="submenu-scale" hidden></div>
+    <div role="menu" aria-label="尺寸" class="menu-panel menu-level-2 menu-control-panel" id="submenu-scale" hidden>
+      <div class="menu-control">
+        <div class="menu-control-head">
+          <label class="menu-control-label" for="scale-number">尺寸</label>
+          <span class="menu-number-field">
+            <input class="menu-number" id="scale-number" type="number" min="25" max="150" step="1" value="100" inputmode="numeric" autocomplete="off">
+            <span class="menu-number-unit" aria-hidden="true">%</span>
+          </span>
+        </div>
+        <input class="menu-slider" id="scale-slider" type="range" min="25" max="150" step="1" value="100" aria-label="尺寸">
+        <div class="menu-control-limits" aria-hidden="true"><span>25%</span><span>150%</span></div>
+      </div>
+    </div>
 
-    <div role="menu" aria-label="透明度" class="menu-panel menu-level-2" id="submenu-opacity" hidden></div>
+    <div role="menu" aria-label="透明度" class="menu-panel menu-level-2 menu-control-panel" id="submenu-opacity" hidden>
+      <div class="menu-control">
+        <div class="menu-control-head">
+          <label class="menu-control-label" for="opacity-number">透明度</label>
+          <span class="menu-number-field">
+            <input class="menu-number" id="opacity-number" type="number" min="10" max="100" step="1" value="100" inputmode="numeric" autocomplete="off">
+            <span class="menu-number-unit" aria-hidden="true">%</span>
+          </span>
+        </div>
+        <input class="menu-slider" id="opacity-slider" type="range" min="10" max="100" step="1" value="100" aria-label="透明度">
+        <div class="menu-control-limits" aria-hidden="true"><span>10%</span><span>100%</span></div>
+      </div>
+    </div>
 
     <div role="menu" aria-label="吃点啥" class="menu-panel menu-level-3" id="submenu-eat" data-category-panel="eat" hidden>
       <button role="menuitem" type="button" data-interact="noodle">吃泡面</button>

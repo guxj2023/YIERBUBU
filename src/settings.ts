@@ -24,12 +24,16 @@ import {
   type UpdateMode,
 } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
+import { DOWNLOAD_URL, copyDownloadLink } from './shareLink';
 
 const form = document.querySelector<HTMLFormElement>('#settings')!;
 const fields = document.querySelector<HTMLFieldSetElement>('#settings-fields')!;
 const status = document.querySelector<HTMLParagraphElement>('#settings-status')!;
 const appVersionLabel = document.querySelector<HTMLSpanElement>('#app-version')!;
 const updateCheckAction = document.querySelector<HTMLButtonElement>('#update-check-action')!;
+const shareAppAction = document.querySelector<HTMLButtonElement>('#share-app-action')!;
+const shareLinkUrl = document.querySelector<HTMLElement>('#share-link-url')!;
+const openDownloadPageAction = document.querySelector<HTMLButtonElement>('#open-download-page')!;
 const updateCheckLatest = document.querySelector<HTMLSpanElement>('#update-check-latest')!;
 const updateMessage = document.querySelector<HTMLParagraphElement>('#update-message')!;
 const updateModeSelect = document.querySelector<HTMLSelectElement>('#update-mode')!;
@@ -63,6 +67,9 @@ const importPackAction = document.querySelector<HTMLButtonElement>('#import-pack
 const switchBuiltinAction = document.querySelector<HTMLButtonElement>('#switch-builtin-action')!;
 const packStatus = document.querySelector<HTMLParagraphElement>('#pack-status')!;
 const characterPackList = document.querySelector<HTMLUListElement>('#character-pack-list')!;
+/** 外置角色包设置暂不对用户开放：设置页里整块隐藏（含外置角色包自定义配饰）。 */
+const EXTERNAL_PACK_SETTINGS_ENABLED = false;
+
 const linuxInputLabels: Record<LinuxInputStatus, string> = {
   running: 'X11 全局键鼠同步已就绪，可通过桌宠右键菜单暂停。',
   wayland: '当前为 Wayland 会话，仅响应桌宠窗口内的键鼠。要在其他应用输入时同步动作，请注销后在登录界面选择「Ubuntu on Xorg」。窗口置顶和位置恢复也可能受 Wayland 限制。',
@@ -96,6 +103,12 @@ let packBusy = false;
 let savedAccessories: Record<string, SavedAccessoryState> = {};
 
 function showPackStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    packStatus.textContent = '';
+    packStatus.hidden = true;
+    delete packStatus.dataset.tone;
+    return;
+  }
   if (!message) {
     packStatus.textContent = '';
     delete packStatus.dataset.tone;
@@ -197,6 +210,12 @@ function commitAccessoryChange(
 }
 
 function renderAppearanceAccessories(): void {
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    appearanceAccessories.replaceChildren();
+    appearanceAccessories.hidden = true;
+    appearanceSection.hidden = true;
+    return;
+  }
   const accessories = activeMemberAccessories();
   appearanceAccessories.replaceChildren();
   appearanceAccessories.hidden = accessories.length === 0;
@@ -297,6 +316,12 @@ function renderAppearanceAccessories(): void {
 }
 
 function renderCharacterPacks(): void {
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    characterPacksPanel.hidden = true;
+    characterPackList.replaceChildren();
+    renderAppearanceAccessories();
+    return;
+  }
   syncSwitchBuiltin();
   renderAppearanceAccessories();
   characterPackList.replaceChildren();
@@ -368,6 +393,10 @@ function renderCharacterPacks(): void {
 
 async function refreshInstalledPacks(): Promise<void> {
   if (!tauri) return;
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    characterPacksPanel.hidden = true;
+    return;
+  }
   try {
     installedPacks = await tauri.core.invoke<PackSummary[]>('list_character_packs');
     renderCharacterPacks();
@@ -563,7 +592,7 @@ async function loadSettings(): Promise<void> {
     showError('请从桌宠打开设置。');
     return;
   }
-  characterPacksPanel.hidden = false;
+  characterPacksPanel.hidden = !EXTERNAL_PACK_SETTINGS_ENABLED;
   try {
     const {
       appVersion,
@@ -591,10 +620,10 @@ async function loadSettings(): Promise<void> {
     gameModeActive.hidden = gameModeEnabled !== true;
     linuxInputStatus.hidden = linuxInput === undefined;
     linuxInputStatus.textContent = linuxInput === undefined ? '' : linuxInputLabels[linuxInput];
-    if (selectionFallbackReason) {
+    if (selectionFallbackReason && EXTERNAL_PACK_SETTINGS_ENABLED) {
       showPackStatus(selectionFallbackReason, 'error');
     }
-    await refreshInstalledPacks();
+    if (EXTERNAL_PACK_SETTINGS_ENABLED) await refreshInstalledPacks();
     fields.disabled = false;
   } catch (error) {
     showError('读取设置失败。', error);
@@ -742,6 +771,36 @@ async function savePreference(change: PreferenceChange): Promise<boolean> {
 
 updateCheckAction.addEventListener('click', () => {
   void runUpdateCheck();
+});
+shareLinkUrl.textContent = DOWNLOAD_URL;
+let shareCopyBusy = false;
+let shareCopyResetTimer: number | undefined;
+shareAppAction.addEventListener('click', () => {
+  if (shareCopyBusy) return;
+  shareCopyBusy = true;
+  void copyDownloadLink().then((result) => {
+    shareCopyBusy = false;
+    if (result !== 'copied') {
+      showError('复制失败，请手动选中上面的链接复制。');
+      return;
+    }
+    status.textContent = '';
+    status.hidden = true;
+    shareAppAction.textContent = '已复制 ✓';
+    window.clearTimeout(shareCopyResetTimer);
+    shareCopyResetTimer = window.setTimeout(() => {
+      shareAppAction.textContent = '复制下载链接';
+    }, 1800);
+  });
+});
+openDownloadPageAction.addEventListener('click', () => {
+  if (!tauri) {
+    window.open(DOWNLOAD_URL, '_blank', 'noopener');
+    return;
+  }
+  void tauri.core.invoke('open_download_page').catch((error: unknown) => {
+    showError('打开下载页失败，请手动选中上面的链接复制。', error);
+  });
 });
 importPackAction.addEventListener('click', () => {
   void importPack();

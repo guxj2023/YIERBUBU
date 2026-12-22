@@ -6,6 +6,7 @@
 | --- | --- |
 | 中继更新清单（主源） | `https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT` |
 | GitHub 更新清单（备源） | `https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json` |
+| 公开下载页（推荐给朋友） | `https://pet-companion-relay.app.workbuddy.host/download?sharecode=VCYXUQH3BT` |
 
 客户端代码在 `src-tauri/src/updater.rs`（`RELAY_MANIFEST_URL` / `GITHUB_MANIFEST_URL`），
 `src-tauri/tauri.conf.json` 的 `plugins.updater.endpoints` 保持一致。
@@ -30,6 +31,16 @@ GitHub 直连。中继重新部署后缓存清空，下一次下载会自动重�
 `204 No Content`，客户端把这种情况当作「暂无更新」处理（设置页点「检查更新」显示
 「当前已是最新版本」），不会报成网络失败。客户端回退 GitHub 直连时遇到 404 也同样视为
 暂无更新。
+
+## 朋友安装也走中继
+
+客户端设置页「版本与更新 → 推荐给朋友」复制的是中继公开下载页 `/download?sharecode=...`，不是 GitHub 地址
+（普通用户在国内经常打不开 GitHub Release）。下载页向 `/download-info` 要最新版本与三端安装包地址
+（`YIERBUBU_<版本>_universal.dmg`、`YIERBUBU_<版本>_x64-setup.exe`、`YIERBUBU_<版本>_amd64.deb`），
+每个下载按钮都指向中继自己的 `/updater/<真实文件名>.bin?sharecode=...`（复用自动更新代理与本地缓存），
+响应带 `Content-Disposition` 让浏览器直接存成真实文件名。中继工作台（`/`、`/status`、`/push-update`、
+`/release` 与 WebSocket `watch`）另有管理员令牌保护：没令牌打开 `/` 只看到空白页，详见
+`relay/README.md`「公开下载页与管理员令牌」。
 
 ## 一次性配置
 
