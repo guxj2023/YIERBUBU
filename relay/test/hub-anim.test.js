@@ -106,6 +106,26 @@ test('叠叠乐动作：中继认识 headStack，转发给同房间的人并写�
   assert.ok(member?.events.some((e) => e.text === '在玩叠叠乐'), '事件流水应使用中文名而不是「未知动作」');
 });
 
+test('喝可乐 / 吃饼干：中继认识新动作并写进快照和事件流水', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  const bob = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  alice.frames();
+  bob.frames();
+
+  for (const [kind, label] of [['cola', '在喝可乐'], ['cookie', '在吃饼干']]) {
+    alice.emit({ t: 'anim', kind, on: true });
+    const anim = bob.frames().find((f) => f.t === 'peerAnim' && f.kind === kind);
+    assert.ok(anim, `应转发 ${kind} 动作帧`);
+    const snap = snapshot(Date.now(), '0.0.0');
+    assert.equal(snap.idleText[kind], label);
+    const member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
+    assert.ok(member?.events.some((e) => e.text === label), `${kind} 事件流水应使用中文名`);
+  }
+});
+
 test('对对方触发的动作只定向投给目标，不广播，也不把发起方记成在演', () => {
   const room = freshRoom();
   const alice = connect(fakeSocket());

@@ -67,13 +67,13 @@ const KEY_OPS = [
 // 分组只是为了让面板好读。角色专属动作要标出来是谁的：客户端按对端角色再筛一次，这里只是给按钮加个标注。
 const CHARACTER_ONLY = { makeup: '一二', nosePick: '布布' };
 const BUTTON_LABEL = {
-  noodle: '吃泡面', drumstick: '吃鸡腿', tea: '喝茶', boba: '奶茶', fishing: '摸鱼',
+  noodle: '吃泡面', drumstick: '吃鸡腿', cookie: '吃饼干', tea: '喝茶', boba: '奶茶', cola: '喝可乐', fishing: '摸鱼',
   stretch: '伸懒腰', headStack: '叠叠乐', sleep: '睡觉', phone: '玩手机', whistle: '吹口哨',
 };
 // 中继认识的动作 = 状态页快照里的 idleText。不手写列表 —— 上游加动作时
 // 这里会漏（cheekRub 漏过一次）。第一次拿到快照前先空着。
 let ANIMS = [];
-const ANIM_ORDER = ['noodle', 'drumstick', 'cheekRub', 'tea', 'boba', 'fishing', 'stretch', 'headStack', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
+const ANIM_ORDER = ['noodle', 'drumstick', 'cookie', 'cheekRub', 'tea', 'boba', 'cola', 'fishing', 'stretch', 'headStack', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
 /** 动作种类 → 中文名，随 ANIMS 一起重建。 */
 const ANIM_LABELS = new Map();
 
@@ -114,8 +114,12 @@ const ANIM_DURATIONS = {
   noodle: 7100,
   // drumstick: 入场 1350 + 咀嚼 320×13 + 退场 780
   drumstick: 6290,
+  // cookie: 入场 1450 + 咬 320×14 + 退场 720
+  cookie: 6650,
   // cheekRub: 入场 740 + 揉脸 760×6 + 退场 640
   cheekRub: 5940,
+  // cola: 入场 1100 + 喝 1440×4 + 退场 780
+  cola: 7640,
   tea: 7450, boba: 7350, stretch: 4700,
   // headStack: 主体 4400 + 回跳 530 + 松爪 625（headStackMotion.ts 的 exit 时间线）
   headStack: 5555,
