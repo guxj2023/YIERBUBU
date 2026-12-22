@@ -23,8 +23,9 @@ function headHtml(m, data) {
   // 否则冻结流水时这一行出现/消失会把下面的滚动区顶上去，看着像自己跳了一下。
   // 内置动作查 idleText 中文名；外部角色包动作 id 没有中文名，回退成「动作 xxx」。
   const idle = m.idle ? escapeHtml((data.idleText || {})[m.idle.kind] || ('动作 ' + m.idle.kind)) : '';
+  const version = m.version ? '<span class="member-version" title="客户端版本">v' + escapeHtml(m.version) + '</span>' : '';
   return '<span class="' + avatarClass + '">' + who + '</span>' +
-    '<div class="member-name"><span class="status-dot"></span>' + escapeHtml(m.nickname) + '</div>' +
+    '<div class="member-name"><span class="status-dot"></span>' + escapeHtml(m.nickname) + version + '</div>' +
     '<div class="member-meta">' + layout + hp + music + human(m.connectedMs) + ip + '</div>' +
     '<div class="member-now">' + idle + '</div>';
 }

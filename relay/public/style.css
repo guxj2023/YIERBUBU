@@ -1051,6 +1051,15 @@ button.wide {
   flex: none;
 }
 
+.member-version {
+  margin-left: auto;
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-3);
+}
+
 .member-meta {
   color: var(--text-2);
   font-size: 11px;

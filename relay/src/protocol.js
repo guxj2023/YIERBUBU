@@ -4,7 +4,7 @@
  * 陪伴模式的线上协议。桌面端 net.rs 按这份格式收发，改字段前两边一起改。
  *
  * 方向  类型          字段
- * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?}
+ * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?, version?}
  * c→s   state         {character, keyboardLayout, hat?, selection?, headphones?, music?}
  * c→s   op            {op}                      协作事件，广播 + 记进状态页
  *                                                （op / anim / touch / state 四类都会落事件流水）
@@ -35,6 +35,7 @@ const LIMITS = {
   hat: 16,
   headphonesColor: 16,
   headphonesModel: 16,
+  version: 16,
   // 内置动作名很短，但外部角色包的动作 id 直接作为 anim kind 透传，最长 64 字节。
   animKind: 64,
   packId: 64,
@@ -121,6 +122,7 @@ function parseHello(frame) {
     hat: typeof frame.hat === 'string' ? clip(frame.hat, '', LIMITS.hat) : '',
     selection: parseSelection(frame.selection),
     headphones: parseHeadphones(frame.headphones),
+    version: typeof frame.version === 'string' ? frame.version.slice(0, LIMITS.version).trim() : '',
   };
 }
 

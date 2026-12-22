@@ -92,6 +92,25 @@ test('hello 和 state 里的耳机字段会存进成员、转发给同房间的�
   assert.ok(member?.events.some((e) => e.text === '摘下耳机'), '应记录摘下耳机事件');
 });
 
+test('hello 里的客户端版本会存进成员并进快照，缺省为空串', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  const bob = connect(fakeSocket());
+  const carol = connect(fakeSocket());
+  alice.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87', version: '0.4.1' });
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  carol.emit({ t: 'hello', room: '', id: 'carol', nickname: 'C', character: '一二', keyboardLayout: '87', version: '0.4.1' });
+
+  const snap = snapshot(Date.now(), '0.0.0');
+  const members = snap.detail.find((item) => item.room === room)?.members || [];
+  assert.equal(members.find((m) => m.id === 'alice')?.version, '0.4.1');
+  assert.equal(members.find((m) => m.id === 'bob')?.version, '', '旧客户端不带 version 时为空串');
+  assert.equal(snap.lobby.find((m) => m.id === 'carol')?.version, '0.4.1', '只在线不加入房间也带版本');
+
+  assert.equal(parseHello({ t: 'hello', room, id: 'x', version: '1'.repeat(40) }).version.length, 16);
+  assert.equal(parseHello({ t: 'hello', room, id: 'x', version: 123 }).version, '');
+});
+
 test('听歌状态随 state 转发、进快照并记事件，旧客户端不带时保持原值', () => {
   const room = freshRoom();
   const alice = connect(fakeSocket());

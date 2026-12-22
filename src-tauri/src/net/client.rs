@@ -116,6 +116,8 @@ async fn client_session(
         "hat": local_hat(&app),
         "selection": local_selection(&app),
         "headphones": local_headphones(&app),
+        // 客户端版本随身份上报，中继状态页按成员显示（旧客户端没有这个字段）。
+        "version": app.package_info().version.to_string(),
     });
     let initial = state_frame(&app);
     let _ = tx.send(hello.to_string());
