@@ -298,8 +298,14 @@ jobs:
           if [ -n "${RELEASE_NOTES:-}" ]; then
             printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
           else
-            git log -1 --pretty=%B > "$notes_file"
+            # 取 tag 提交正文（不含 chore(release): vX.Y.Z 标题行）；正文为空时退回提交标题。
+            git log -1 --pretty=%b > "$notes_file"
+            if ! grep -q '[^[:space:]]' "$notes_file"; then
+              git log -1 --pretty=%s > "$notes_file"
+            fi
           fi
+          # 更新说明只面向客户端用户，服务端/工作台/CI 改动不能混进来。
+          node scripts/check-release-notes.mjs "$notes_file"
           min_supported="${MIN_SUPPORTED:-}"
           if [ -z "$min_supported" ]; then
             min_supported="$(sed -n 's/^[Mm]in-[Ss]upported:[[:space:]]*//p' "$notes_file" | head -n 1 | tr -d '[:space:]')"
@@ -321,5 +327,6 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          # 与客户端更新弹窗共用同一份「只含客户端改动」的更新说明，不用自动生成的完整提交列表。
+          body_path: ${{ runner.temp }}/release-notes.txt
           files: final-assets/*

@@ -65,6 +65,25 @@ CI 工作流（`.github/workflows/release.yml` 和 `.github/workflows/linux.yml`
 
 ---
 
+## 更新说明（notes）编写规范
+
+客户端更新弹窗、GitHub Release 页面共用同一份更新说明（`latest.json` 的 `notes` 字段），**只写桌面客户端用户可见的变化**：
+
+- **写**：桌面端新功能、缺陷修复、性能与体验变化（动作渲染、更新提示、设置项、快捷键等）。
+- **不写**：中继/服务端改动（工作台界面与按钮、状态页、成员卡展示、推送接口、部署等）、CI/工作流、文档、测试、版本号提交。
+- 以用户视角描述现象，不出现「服务端」「工作台」「状态页」「成员卡」「relay」「CI」「workflow」「部署」等内部实现词；中继相关但客户端可见的能力用用户能理解的说法，例如「支持接收远程推送的更新提示」。
+- 只写 `- ` 条目，不要包含 `chore(release): vX.Y.Z` 标题行（CI 取 tag 提交正文时会自动去掉）。
+
+本 fork 的 tag 提交采用 `chore(release): vX.Y.Z` + 正文写更新说明，CI 默认把正文当作 notes（`workflow_dispatch` 的 `notes` 输入优先）。
+
+CI 的 `Generate updater manifest` 步骤在生成清单前会执行 `node scripts/check-release-notes.mjs <notes文件>`，命中上述禁用词会直接失败；本地手动发版时可先跑同一命令自检：
+
+```bash
+node scripts/check-release-notes.mjs ./release-notes.txt
+```
+
+---
+
 ## 3. 标准发版流程（推荐：GitHub Actions 自动出三端包）
 
 假设本次要发布版本 **`0.2.0`**（Tag 为 **`v0.2.0`**），按以下 5 步顺序执行：
