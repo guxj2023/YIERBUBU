@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { attach } = require('../src/hub');
-const { snapshot } = require('../src/rooms');
+const { broadcastOnline, snapshot } = require('../src/rooms');
 
 /** 假 socket：只需要 hub / rooms 用到的几个成员。 */
 function fakeSocket() {
@@ -162,4 +162,21 @@ test('外部角色包动作 id 透传，不合法标识符丢帧并记事件', (
   const got = bob.frames();
   assert.ok(got.some((f) => f.t === 'peerAnim' && f.kind === 'hold_pose' && f.on === true));
   assert.ok(!got.some((f) => f.kind === 'bad id!'));
+});
+
+test('推送更新帧：广播给所有在线客户端（含未加入房间），返回发送数', () => {
+  const room = freshRoom();
+  const inRoom = connect(fakeSocket());
+  const lobby = connect(fakeSocket());
+  inRoom.emit({ t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87' });
+  lobby.emit({ t: 'hello', room: '', id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  inRoom.frames();
+  lobby.frames();
+
+  const sent = broadcastOnline(JSON.stringify({ t: 'update', version: '0.4.2', minSupportedVersion: '' }));
+  assert.ok(sent >= 2, '房间内和只在线的人都应收到');
+  for (const socket of [inRoom, lobby]) {
+    const update = socket.frames().find((f) => f.t === 'update');
+    assert.equal(update?.version, '0.4.2');
+  }
 });

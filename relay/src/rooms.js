@@ -115,6 +115,18 @@ function broadcast(room, exceptConnId, frame) {
   }
 }
 
+/** 给所有在线客户端（含未加入房间）发同一帧，返回实际发送数。 */
+function broadcastOnline(frame) {
+  let sent = 0;
+  for (const member of online.values()) {
+    if (member.socket.readyState === member.socket.OPEN) {
+      member.socket.send(frame);
+      sent += 1;
+    }
+  }
+  return sent;
+}
+
 /** 只投给房间里的某一个人。多对端下的触摸手势用：摸谁就只发给谁。 */
 function sendTo(room, memberId, frame) {
   const members = rooms.get(room);
@@ -213,6 +225,7 @@ function snapshot(startedAt, version) {
 
 module.exports = {
   broadcast,
+  broadcastOnline,
   join,
   leave,
   memberCount,

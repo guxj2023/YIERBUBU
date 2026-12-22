@@ -439,6 +439,12 @@ fn handle_incoming(app: &AppHandle, text: &str) {
             call_peer(app, &id, "onOp", json!({ "id": id, "op": value["op"].as_str().unwrap_or("") }));
         }
         "peerBye" => hub.remove_peer(app, &id),
+        // 中继工作台手动推送的新版本：自动/手动更新模式都会弹提示。
+        "update" => {
+            if let Some(version) = value["version"].as_str() {
+                crate::updater::handle_pushed_update(app, version);
+            }
+        }
         _ => {}
     }
 }

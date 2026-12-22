@@ -18,7 +18,7 @@ const { WebSocketServer } = require('ws');
 const { IP2Region } = require('ip2region/node');
 
 const { attach } = require('./hub');
-const { memberCount, onlineCount, rooms, snapshot } = require('./rooms');
+const { broadcastOnline, memberCount, onlineCount, rooms, snapshot } = require('./rooms');
 const { manifestSharecode, requestOrigin, rewriteUpdaterManifest, updaterUpstreamName } = require('./updater');
 const { createReleaseProbe } = require('./release');
 const { version: packageVersion } = require('../package.json');
@@ -251,6 +251,33 @@ const server = http.createServer((req, res) => {
   if (url === '/status') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify(snapshot(startedAt, version)));
+    return;
+  }
+  if (url === '/push-update') {
+    // 工作台「推送更新」按钮：向所有在线客户端广播当前最新版本。
+    // 和 /status、/release 一样走 GET，避免托管网关对 POST 的限制。
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8' });
+      res.end('method not allowed');
+      return;
+    }
+    releaseProbe.get({ fresh: true }).then(({ release }) => {
+      if (!release) {
+        sendJson(res, 404, { ok: false, error: '暂无已发布的客户端版本' });
+        return;
+      }
+      const frame = JSON.stringify({
+        t: 'update',
+        version: release.version,
+        minSupportedVersion: release.minSupportedVersion || '',
+        notes: release.notes || '',
+        pubDate: release.pubDate || '',
+      });
+      const pushed = broadcastOnline(frame);
+      sendJson(res, 200, { ok: true, version: release.version, pushed, online: onlineCount() });
+    }).catch((err) => {
+      sendJson(res, 502, { ok: false, error: err?.message || 'release probe failed' });
+    });
     return;
   }
   if (url === '/release') {

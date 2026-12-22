@@ -115,10 +115,10 @@ function createReleaseProbe({
     };
   }
 
-  async function get() {
+  async function get(options = {}) {
     const t = now();
     const ttl = cache?.error ? errorTtlMs : ttlMs;
-    if (cache && t - cache.fetchedAt < ttl) return format(cache);
+    if (!options?.fresh && cache && t - cache.fetchedAt < ttl) return format(cache);
     if (!inFlight) {
       inFlight = load().finally(() => { inFlight = null; });
     }

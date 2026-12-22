@@ -10,6 +10,7 @@ const els = {
   uptime: document.getElementById('s-uptime'),
   version: document.getElementById('s-version'),
   release: document.getElementById('s-release'),
+  pushUpdate: document.getElementById('s-push-update'),
   sub: document.getElementById('sub'),
 };
 
@@ -68,6 +69,40 @@ async function fetchRelease() {
     showReleaseError(error);
   }
 }
+
+function bindPushUpdate() {
+  const button = els.pushUpdate;
+  if (!button) return;
+  let resetTimer;
+  const originalTitle = button.title;
+  const restore = (label, title) => {
+    window.clearTimeout(resetTimer);
+    button.textContent = label;
+    button.title = title;
+    resetTimer = window.setTimeout(() => {
+      button.disabled = false;
+      button.textContent = '推送更新';
+      button.title = originalTitle;
+    }, 3000);
+  };
+  button.addEventListener('click', async () => {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = '推送中…';
+    try {
+      const res = await fetch('/push-update?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.ok === false) throw new Error(data.error || `HTTP ${res.status}`);
+      restore(`已推送 v${data.version} · ${data.pushed} 台`, `已向 ${data.pushed} 个在线客户端推送 v${data.version}`);
+    } catch (error) {
+      const message = String(error?.message || error || '推送失败');
+      restore('推送失败', message);
+      button.title = message;
+    }
+  });
+}
+
+bindPushUpdate();
 
 function setHint(state, text) {
   els.sub.dataset.state = state;
