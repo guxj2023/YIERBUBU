@@ -51,7 +51,7 @@ const HANDLERS = {
   // 配列必须转过去 —— 对方窗口要按**我的**配列画键盘，否则我按下的键
   // 在对方画面上会落在错误的位置（104 的第 1 个数字键 vs 87 的）。
   state(member, frame) {
-    const { character, keyboardLayout, hat, selection, headphones, music, forward } = applyState(frame, member);
+    const { character, keyboardLayout, hat, selection, headphones, music, preferences, forward } = applyState(frame, member);
     // 只记变化：握手那条不算「切换」。
     if (member.character !== character) noteEvent(member, 'state', `换成了${character}`);
     if (member.keyboardLayout !== keyboardLayout) noteEvent(member, 'state', `配列换成${keyboardLayout}`);
@@ -65,6 +65,7 @@ const HANDLERS = {
     member.selection = selection;
     member.headphones = headphones;
     member.music = music;
+    member.preferences = preferences;
     member.state = forward;
     broadcast(member.room, member.connId, forward);
   },

@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { attach } = require('../src/hub');
-const { parseHeadphones, applyState, parseHello } = require('../src/protocol');
+const { parseHeadphones, applyState, parseHello, parsePreferences } = require('../src/protocol');
 const { snapshot } = require('../src/rooms');
 
 function fakeSocket() {
@@ -109,6 +109,42 @@ test('hello 里的客户端版本会存进成员并进快照，缺省为空串',
 
   assert.equal(parseHello({ t: 'hello', room, id: 'x', version: '1'.repeat(40) }).version.length, 16);
   assert.equal(parseHello({ t: 'hello', room, id: 'x', version: 123 }).version, '');
+});
+
+test('偏好设置随 hello/state 进快照，只保留白名单字段并裁剪', () => {
+  const room = freshRoom();
+  const alice = connect(fakeSocket());
+  alice.emit({
+    t: 'hello', room, id: 'alice', nickname: 'A', character: '一二', keyboardLayout: '87',
+    preferences: {
+      scale: 42, opacity: 100, alwaysOnTop: true, updateMode: 'auto', keyboardLayout: '87',
+      evil: 'ignored',
+      accessories: { 'builtin:airpodsMax': { enabled: true, model: 'earPods', variant: 'purple', huge: 'x' } },
+    },
+  });
+  let snap = snapshot(Date.now(), '0.0.0');
+  let member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
+  assert.equal(member?.preferences?.scale, 42);
+  assert.equal(member?.preferences?.updateMode, 'auto');
+  assert.equal(member?.preferences?.evil, undefined);
+  assert.deepEqual(member?.preferences?.accessories['builtin:airpodsMax'], { enabled: true, model: 'earPods', variant: 'purple' });
+
+  // state 里再次上报（如改透明度）会更新快照；不带字段时沿用原值。
+  alice.emit({ ...baseState, preferences: { scale: 42, opacity: 55 } });
+  snap = snapshot(Date.now(), '0.0.0');
+  member = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'alice');
+  assert.equal(member?.preferences?.opacity, 55);
+
+  // 旧客户端没带 preferences：快照为 null。
+  const bob = connect(fakeSocket());
+  bob.emit({ t: 'hello', room, id: 'bob', nickname: 'B', character: '一二', keyboardLayout: '87' });
+  snap = snapshot(Date.now(), '0.0.0');
+  const bobMember = snap.detail.find((item) => item.room === room)?.members.find((m) => m.id === 'bob');
+  assert.equal(bobMember?.preferences ?? null, null);
+
+  assert.equal(parsePreferences('bad'), null);
+  assert.equal(parsePreferences({ scale: 99999 }).scale, 1000);
+  assert.equal(parsePreferences({ opacity: -5 }).opacity, 0);
 });
 
 test('听歌状态随 state 转发、进快照并记事件，旧客户端不带时保持原值', () => {

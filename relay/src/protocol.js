@@ -4,8 +4,8 @@
  * 陪伴模式的线上协议。桌面端 net.rs 按这份格式收发，改字段前两边一起改。
  *
  * 方向  类型          字段
- * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?, version?}
- * c→s   state         {character, keyboardLayout, hat?, selection?, headphones?, music?}
+ * c→s   hello         {room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?, version?, preferences?}
+ * c→s   state         {character, keyboardLayout, hat?, selection?, headphones?, music?, preferences?}
  * c→s   op            {op}                      协作事件，广播 + 记进状态页
  *                                                （op / anim / touch / state 四类都会落事件流水）
  * c→s   anim          {kind, on}
@@ -104,6 +104,55 @@ function clip(value, fallback, max) {
 }
 
 /**
+ * 客户端偏好设置快照：只保留已知字段并做类型/范围裁剪，避免任意 JSON 撑爆快照。
+ * 返回 null 表示旧客户端没带这个字段。
+ */
+function parsePreferences(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const out = {};
+  const number = (raw, min, max) => (
+    Number.isFinite(raw) ? Math.max(min, Math.min(max, Math.round(raw))) : null
+  );
+  if (typeof value.character === 'string') out.character = clip(value.character, '', LIMITS.character);
+  const scale = number(value.scale, 1, 1000);
+  if (scale !== null) out.scale = scale;
+  const opacity = number(value.opacity, 0, 100);
+  if (opacity !== null) out.opacity = opacity;
+  for (const key of ['alwaysOnTop', 'keyProjection', 'powerSaving', 'headphones', 'devicesFacePet']) {
+    if (typeof value[key] === 'boolean') out[key] = value[key];
+  }
+  if (typeof value.keyboardLayout === 'string') {
+    out.keyboardLayout = clip(value.keyboardLayout, '', LIMITS.keyboardLayout);
+  }
+  if (typeof value.updateMode === 'string') out.updateMode = clip(value.updateMode, '', 16);
+  if (typeof value.hat === 'string') out.hat = clip(value.hat, '', LIMITS.hat);
+  if (value.restReminder && typeof value.restReminder === 'object' && !Array.isArray(value.restReminder)) {
+    const reminder = {};
+    if (typeof value.restReminder.enabled === 'boolean') reminder.enabled = value.restReminder.enabled;
+    const minutes = number(value.restReminder.minutes, 0, 1440);
+    if (minutes !== null) reminder.minutes = minutes;
+    if (typeof value.restReminder.condition === 'string') {
+      reminder.condition = clip(value.restReminder.condition, '', 16);
+    }
+    if (Object.keys(reminder).length) out.restReminder = reminder;
+  }
+  if (value.accessories && typeof value.accessories === 'object' && !Array.isArray(value.accessories)) {
+    const accessories = {};
+    let count = 0;
+    for (const [rawKey, item] of Object.entries(value.accessories)) {
+      if (count >= 16 || !item || typeof item !== 'object') continue;
+      const entry = { enabled: item.enabled === true };
+      if (typeof item.model === 'string' && item.model) entry.model = clip(item.model, '', LIMITS.headphonesModel);
+      if (typeof item.variant === 'string' && item.variant) entry.variant = clip(item.variant, '', 16);
+      accessories[clip(rawKey, '', 48)] = entry;
+      count += 1;
+    }
+    if (count) out.accessories = accessories;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+/**
  * 解析客户端的 hello。返回 null 表示不合法，调用方直接断开。
  * hello 必须是连接后的第一帧。`room` 为空表示只在线、不进房间。
  */
@@ -123,6 +172,7 @@ function parseHello(frame) {
     selection: parseSelection(frame.selection),
     headphones: parseHeadphones(frame.headphones),
     version: typeof frame.version === 'string' ? frame.version.slice(0, LIMITS.version).trim() : '',
+    preferences: parsePreferences(frame.preferences),
   };
 }
 
@@ -148,6 +198,8 @@ function applyState(frame, member) {
   // 听歌状态（戴着耳机正在放音乐）：不带沿用原值，带了就透传。
   const hasMusic = typeof frame.music === 'boolean';
   const music = hasMusic ? frame.music : member.music === true;
+  // 偏好设置只留在中继工作台展示，不转发给同房间的其他客户端。
+  const preferences = parsePreferences(frame.preferences) ?? member.preferences ?? null;
   const out = { t: 'peerState', id: member.id, character, keyboardLayout };
   // 帽子和「当前正在演的动作」也要透传：漏掉的话，中途进房间的人永远看到对方是醒着的。
   if (hasHat) out.hat = hat;
@@ -171,7 +223,7 @@ function applyState(frame, member) {
       out.anim.elapsed = Math.max(0, Math.min(86400000, frame.anim.elapsed));
     }
   }
-  return { character, keyboardLayout, hat, selection, headphones, music, forward: JSON.stringify(out) };
+  return { character, keyboardLayout, hat, selection, headphones, music, preferences, forward: JSON.stringify(out) };
 }
 
 /** touch 的坐标限制在 ±200，超出或非数字一律记 0。 */
@@ -180,5 +232,5 @@ function clampCoordinate(value) {
 }
 
 module.exports = {
-  IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parseSelection,
+  IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parsePreferences, parseSelection,
 };

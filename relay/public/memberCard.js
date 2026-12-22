@@ -30,6 +30,50 @@ function headHtml(m, data) {
     '<div class="member-now">' + idle + '</div>';
 }
 
+const HAT_LABELS = {
+  none: '不戴', huangdi: '皇上帽', mian: '帝王帽', beanie: '毛线帽', crown: '皇冠',
+  graduation: '学士帽', santa: '圣诞帽', wizard: '魔法帽', magician: '魔术帽',
+};
+const ACCESSORY_LABELS = { 'builtin:hat': '帽子', 'builtin:airpodsMax': '耳机', 'builtin:beihaiBear': '北海巨熊' };
+
+/** 客户端偏好设置（可展开）。旧客户端没上报时返回空串。 */
+function prefsHtml(m) {
+  const p = m.preferences;
+  if (!p || typeof p !== 'object') return '';
+  const rows = [];
+  const add = (label, value) => {
+    if (value === undefined || value === null || value === '') return;
+    rows.push('<div><span>' + escapeHtml(label) + '</span><b>' + escapeHtml(String(value)) + '</b></div>');
+  };
+  const onOff = (value) => (value ? '开' : '关');
+  if (p.scale !== undefined) add('尺寸', p.scale + '%');
+  if (p.opacity !== undefined) add('透明度', p.opacity + '%');
+  if (typeof p.alwaysOnTop === 'boolean') add('置顶', p.alwaysOnTop ? '是' : '否');
+  if (typeof p.keyProjection === 'boolean') add('按键投影', onOff(p.keyProjection));
+  if (typeof p.powerSaving === 'boolean') add('省电模式', onOff(p.powerSaving));
+  if (typeof p.devicesFacePet === 'boolean') add('键鼠朝向桌宠', onOff(p.devicesFacePet));
+  if (p.keyboardLayout) add('键盘配列', p.keyboardLayout + ' 键');
+  if (p.updateMode) add('更新模式', p.updateMode === 'auto' ? '自动' : '手动');
+  if (p.restReminder && typeof p.restReminder === 'object') {
+    const reminder = p.restReminder;
+    add('休息提醒', reminder.enabled
+      ? (reminder.minutes ?? 30) + ' 分钟 · ' + (reminder.condition === 'interval' ? '固定间隔' : '摸鱼后重新计时')
+      : '关闭');
+  }
+  if (p.hat) add('帽子', HAT_LABELS[p.hat] || p.hat);
+  if (typeof p.headphones === 'boolean') add('耳机偏好', onOff(p.headphones));
+  if (p.accessories && typeof p.accessories === 'object') {
+    const enabled = Object.entries(p.accessories)
+      .filter(([, item]) => item && item.enabled)
+      .map(([key, item]) => {
+        const base = ACCESSORY_LABELS[key] || key.replace(/^builtin:/, '');
+        return item.model ? base + ' · ' + item.model : base;
+      });
+    add('配饰', enabled.length ? enabled.join('、') : '无');
+  }
+  return rows.join('');
+}
+
 /**
  * 事件流水。**旧的在上面，新的追加在下面**，像终端 tail -f。
  *
@@ -73,8 +117,11 @@ function opsHtml(m) {
 
 /** 整张卡。只在建卡时用一次。 */
 export function renderMember(m, data) {
+  const prefs = prefsHtml(m);
   return '<div class="member">' +
     '<div class="member-head">' + headHtml(m, data) + '</div>' +
+    '<details class="member-prefs"' + (prefs ? '' : ' hidden') + '>' +
+    '<summary>偏好设置</summary><div class="member-prefs-body">' + prefs + '</div></details>' +
     '<div class="member-ops">' + opsHtml(m) + '</div>' +
     '</div>';
 }
@@ -118,6 +165,14 @@ export function updateMember(card, m, data) {
   if (card.dataset.signature === signature) return;
   card.dataset.signature = signature;
   head.innerHTML = headHtml(m, data);
+  // 偏好设置是 <details>，只换内容不换元素，展开状态不会每帧被收起。
+  const prefs = card.querySelector('.member-prefs');
+  if (prefs) {
+    const html = prefsHtml(m);
+    const body = prefs.querySelector('.member-prefs-body');
+    if (body) body.innerHTML = html;
+    prefs.hidden = !html;
+  }
 
   // 必须在换内容**之前**判断：换完 scrollHeight 就变了，贴底状态会失真。
   const stick = atBottom(ops);

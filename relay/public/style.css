@@ -1095,6 +1095,41 @@ button.wide {
   display: contents;
 }
 
+.member-prefs {
+  margin-top: 4px;
+  padding-left: 14px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.member-prefs summary {
+  cursor: pointer;
+  color: var(--text-3);
+  line-height: 18px;
+  user-select: none;
+}
+
+.member-prefs summary:hover { color: var(--text-2); }
+
+.member-prefs-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 2px 12px;
+  padding: 4px 0 2px;
+}
+
+.member-prefs-body div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  line-height: 17px;
+  min-width: 0;
+}
+
+.member-prefs-body span { color: var(--text-3); flex: none; }
+.member-prefs-body b { font-weight: 400; color: var(--text-2); text-align: right; overflow-wrap: anywhere; }
+
 .member-now {
   margin-top: 4px;
   padding-left: 14px;

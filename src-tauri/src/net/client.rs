@@ -118,6 +118,8 @@ async fn client_session(
         "headphones": local_headphones(&app),
         // 客户端版本随身份上报，中继状态页按成员显示（旧客户端没有这个字段）。
         "version": app.package_info().version.to_string(),
+        // 客户端偏好设置，中继工作台成员卡里展开查看。
+        "preferences": local_preferences(&app),
     });
     let initial = state_frame(&app);
     let _ = tx.send(hello.to_string());
@@ -159,6 +161,7 @@ fn state_frame(app: &AppHandle) -> serde_json::Value {
         "selection": local_selection(app),
         "headphones": local_headphones(app),
         "music": local_music(app),
+        "preferences": local_preferences(app),
     });
     // 正在进行的动作（睡觉、喝茶…）一起带上：中继在握手时会把房里已有成员的
     // 最后一帧 state 发给新人，不带这个字段的话新来的人只看到醒着的角色。
@@ -246,6 +249,13 @@ fn local_music(app: &AppHandle) -> bool {
     app.try_state::<Hub>()
         .and_then(|hub| *hub.my_music.lock().unwrap())
         .unwrap_or(false)
+}
+
+/// 本机偏好设置快照（桌面端还没初始化时为 null）。
+fn local_preferences(app: &AppHandle) -> serde_json::Value {
+    app.try_state::<crate::desktop::Desktop>()
+        .and_then(|desktop| desktop.preferences_json())
+        .unwrap_or(serde_json::Value::Null)
 }
 
 fn parse_headphones(value: &serde_json::Value) -> Option<HeadphonesView> {

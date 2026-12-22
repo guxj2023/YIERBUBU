@@ -683,6 +683,12 @@ impl Desktop {
             .to_owned()
     }
 
+    /// 客户端偏好快照：随 state 上报给中继工作台展示（中继只做字段白名单裁剪）。
+    pub fn preferences_json(&self) -> Option<serde_json::Value> {
+        let file = self.file.lock().unwrap();
+        serde_json::to_value(&file.saved.preferences).ok()
+    }
+
     /// 当前耳机佩戴偏好（是否戴上 + 配色 + 型号），给陪伴协议当初始值。
     /// 实际可见状态（待机/退场时会先摘下）由主窗耳机状态机通过
     /// `set_companion_headphones` 上报，这里只在前端还没上报时兜底。
@@ -925,7 +931,9 @@ fn save_and_emit_preferences(
     let preferences = file.saved.preferences.clone();
     drop(file);
     app.emit("pet-preferences", preferences)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::net::broadcast_state(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -983,7 +991,6 @@ pub fn set_pet_preference(
         }
         _ => {}
     }
-    let mut hat_changed = false;
     let mut file = desktop.file.lock().unwrap();
     match change {
         PreferenceChange::Character(_) => unreachable!(),
@@ -1026,7 +1033,6 @@ pub fn set_pet_preference(
             }
             if let Some(hat) = hat {
                 file.saved.preferences.hat = hat;
-                hat_changed = true;
             }
         }
         PreferenceChange::DevicesFacePet(value) => file.saved.preferences.devices_face_pet = value,
@@ -1034,7 +1040,6 @@ pub fn set_pet_preference(
         PreferenceChange::UpdateMode(value) => file.saved.preferences.update_mode = value,
         PreferenceChange::Hat(value) => {
             set_builtin_hat_accessory(&mut file.saved.preferences, value);
-            hat_changed = true;
         }
         PreferenceChange::RestReminder(value) => {
             if value.minutes == 0 {
@@ -1061,10 +1066,6 @@ pub fn set_pet_preference(
         file.save()
     };
     drop(file);
-    // 角色、配列、帽子决定对端窗口怎么画，改完立刻广播。
-    if matches!(change, PreferenceChange::KeyboardLayout(_)) || hat_changed {
-        crate::net::broadcast_state(&app);
-    }
     if matches!(
         change,
         PreferenceChange::Opacity(_)
@@ -1079,7 +1080,12 @@ pub fn set_pet_preference(
             .map_err(|error| error.to_string())?;
         crate::net::broadcast_peer_prefs(&app, preferences_json);
     }
-    saved.map_err(|error| error.to_string())
+    let result = saved.map_err(|error| error.to_string());
+    // 偏好变化后把最新 state（含 preferences）广播给中继工作台。
+    if result.is_ok() {
+        crate::net::broadcast_state(&app);
+    }
+    result
 }
 
 #[derive(Clone, Serialize)]
