@@ -84,6 +84,17 @@ node scripts/check-release-notes.mjs ./release-notes.txt
 
 ---
 
+## 中继（relay）版本与发版约定
+
+中继（`relay/`）与桌面客户端同仓库同分支，协议两端（`relay/src/protocol.js` 与 `src-tauri/src/net/`）需要一起改，但**版本号和发版节奏独立**：
+
+- 版本号：`relay/package.json` 的 `version`（同步改 `relay/package-lock.json` 两处），`/health`、`/status` 与工作台右上角「中继 vX.Y.Z」读的就是它（`RELAY_VERSION` 可覆盖）。
+- 改动记录：写在 `relay/CHANGELOG.md`，每次部署前把新改动归到对应版本下。
+- 发版步骤：更新版本号与 CHANGELOG → 提交 → 打附注 tag `relay-vX.Y.Z` 并推送 → 部署中继。`relay-v*` 不会触发客户端 Release workflow（只匹配 `v*`）。
+- 与客户端的关系：客户端 tag `vX.Y.Z` 只发客户端；若某版本同时依赖新中继（如新帧、新字段），先部署中继并打 `relay-v*`，客户端更新说明里仍只写客户端可见变化，不写中继细节。
+
+---
+
 ## 3. 标准发版流程（推荐：GitHub Actions 自动出三端包）
 
 假设本次要发布版本 **`0.2.0`**（Tag 为 **`v0.2.0`**），按以下 5 步顺序执行：

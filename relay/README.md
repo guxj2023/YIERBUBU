@@ -84,6 +84,15 @@ relay/
 **不存任何内容**：`state` 只暂存在内存里，给后加入的一方补一次画面；进程重启即清空。
 `op` 只有物理键码和鼠标动作名，不含输入的文字。
 
+## 版本与发版
+
+中继与桌面客户端同仓库同分支，但版本号和发版节奏独立：
+
+- 版本号在 `relay/package.json`（`package-lock.json` 同步），`/health` 与 `/status` 的 `version` 即它（可用 `RELAY_VERSION` 覆盖）；
+- 改动记录写在 `relay/CHANGELOG.md`；
+- 部署新版本前更新版本号与 CHANGELOG，提交后打附注 tag `relay-vX.Y.Z` 并推送；`relay-v*` 不会触发客户端 Release workflow（只匹配 `v*`）；
+- 客户端更新日志只写客户端可见变化，不写中继改动（见 `docs/release-guide.md`）。
+
 ## 运行
 
 ```sh
