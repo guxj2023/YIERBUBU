@@ -1058,15 +1058,13 @@ button.wide {
   font-variant-numeric: tabular-nums;
   line-height: 16px;
   padding-left: 14px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* 配列/耳机/型号/时长/归属地/运营商全都要能看全，窄卡片里换行而不是省略。 */
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .member-meta .ip {
-  margin-left: 8px;
-  padding-left: 8px;
-  border-left: 1px solid var(--line);
+  display: block;
   color: var(--text-3);
 }
 
