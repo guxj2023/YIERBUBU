@@ -23,8 +23,24 @@
         <span>帽子</span>
         <span class="submenu-arrow" aria-hidden="true">▸</span>
       </button>
+      <button role="menuitem" type="button" class="has-submenu" id="headphones-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>耳机</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
+      <button role="menuitem" type="button" class="has-submenu" id="room-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>房间</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
       <button role="menuitem" type="button" class="has-submenu" id="interact-trigger" aria-haspopup="menu" aria-expanded="false">
         <span>互动</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
+      <button role="menuitem" type="button" class="has-submenu" id="scale-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>尺寸</span>
+        <span class="submenu-arrow" aria-hidden="true">▸</span>
+      </button>
+      <button role="menuitem" type="button" class="has-submenu" id="opacity-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>透明度</span>
         <span class="submenu-arrow" aria-hidden="true">▸</span>
       </button>
       <button role="menuitem" type="button" data-action="hide">隐藏桌宠</button>
@@ -60,6 +76,18 @@
       <button role="menuitemradio" type="button" data-hat="wizard" aria-checked="false">魔法帽</button>
       <button role="menuitemradio" type="button" data-hat="magician" aria-checked="false">魔术帽</button>
     </div>
+
+    <div role="menu" aria-label="耳机" class="menu-panel menu-level-2" id="submenu-headphones" hidden></div>
+
+    <div role="menu" aria-label="房间" class="menu-panel menu-level-2" id="submenu-room" hidden>
+      <div class="menu-note" id="room-note">—</div>
+      <button role="menuitem" type="button" data-action="roomSettings">房间设置…</button>
+      <button role="menuitem" type="button" data-action="leaveRoom" id="room-leave">退出房间</button>
+    </div>
+
+    <div role="menu" aria-label="尺寸" class="menu-panel menu-level-2" id="submenu-scale" hidden></div>
+
+    <div role="menu" aria-label="透明度" class="menu-panel menu-level-2" id="submenu-opacity" hidden></div>
 
     <div role="menu" aria-label="吃点啥" class="menu-panel menu-level-3" id="submenu-eat" data-category-panel="eat" hidden>
       <button role="menuitem" type="button" data-interact="noodle">吃泡面</button>

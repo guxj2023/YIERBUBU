@@ -49,89 +49,13 @@ h2 {
   font-weight: 650;
 }
 
-.choice-row,
-.switch-row {
-  margin: 0;
-  padding: 10px 0;
-}
-
-.choice-row legend {
-  float: left;
-  margin-right: 8px;
-  padding: 4px 0;
-}
-
-.range-row {
-  display: grid;
-  gap: 6px;
-  padding: 10px 0;
-  border-top: 1px solid #f0e4dd;
-}
-
-.range-heading,
-.range-limits {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-}
-
-.range-heading output {
-  color: #70493d;
-  font-variant-numeric: tabular-nums;
-  font-weight: 650;
-}
-
-.range-row input[type="range"] {
-  width: 100%;
-  min-height: 24px;
-  margin: 0;
-  accent-color: #70493d;
-}
-
-.range-limits {
-  color: #725347;
-  font-size: 12px;
-}
-
-.choices,
 .switch-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-}
-
-.choices {
-  justify-content: flex-end;
-}
-
-.choices label {
-  position: relative;
-}
-
-.choices input {
-  position: absolute;
-  inset: 0;
   margin: 0;
-  opacity: 0;
-}
-
-.choices span {
-  display: block;
-  padding: 4px 10px;
-  border-radius: 7px;
-  background: #f3e8e0;
-  white-space: nowrap;
-}
-
-.choices input:checked + span {
-  background: #70493d;
-  color: #fffaf7;
-}
-
-.choices input:focus-visible + span {
-  outline: 2px solid #70493d;
-  outline-offset: 2px;
+  padding: 10px 0;
 }
 
 .switch-row input {

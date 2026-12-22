@@ -2,12 +2,45 @@ import './petMenu.css';
 import type { Character } from './bearScene';
 import type { MenuActionSummary } from './characters/types';
 import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type PetPreferences } from './desktopApi';
+import {
+  AIRPODS_MAX_COLORS,
+  BEIHAI_BEAR_COLORS,
+  BEIHAI_BEAR_MODEL_ID,
+  BUILTIN_AIRPODS_MAX_ID,
+  EARPODS_MODEL_ID,
+  HEADPHONE_MODELS,
+  headphonePreference,
+  resolveAirPodsMaxColor,
+  resolveBeihaiBearColor,
+} from './accessories';
+
+interface MenuHeadphones {
+  enabled: boolean;
+  model: string;
+  color: string;
+}
+
+interface MenuRoom {
+  room: string;
+  nickname: string;
+  autoJoin: boolean;
+  joined: boolean;
+  connected: boolean;
+}
 
 interface PetMenuState {
   paused: boolean;
   character: Character;
   /** 当前戴的帽子（hat.ts 白名单里的 ID；未知值按不戴处理）。 */
   hat?: string | null;
+  /** 当前耳机偏好（佩戴 / 型号 / 颜色）。 */
+  headphones?: MenuHeadphones;
+  /** 当前尺寸百分比（25–150）。 */
+  scale?: number;
+  /** 当前透明度百分比（10–100）。 */
+  opacity?: number;
+  /** 陪伴房间状态；中继未启动时为 null。 */
+  room?: MenuRoom | null;
   /** 非空 = 从对方窗口打开的，只显示互动（揉头 / 捏脸 / 叠叠乐）。 */
   peerId?: string | null;
   /** 那个对端的角色。菜单主题跟它走。 */
@@ -27,8 +60,17 @@ type MenuActionPayload =
   | { interact: string }
   | { interactAction: { actionId: string; selectionVersion: number } }
   | { hat: string }
+  | { headphones: boolean }
+  | { headphoneModel: string }
+  | { headphoneColor: string }
+  | { scale: number }
+  | { opacity: number }
   | { touchPeer: { kind: 'rub' | 'pinch' | 'headStack' } };
 type CategoryId = 'eat' | 'drink' | 'do';
+
+/** 尺寸 / 透明度预设档位，与 desktop.rs 的 MENU_SCALE_PRESETS / MENU_OPACITY_PRESETS 一致。 */
+const SCALE_PRESETS = [25, 42, 60, 80, 100, 120, 150];
+const OPACITY_PRESETS = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
@@ -41,6 +83,16 @@ const switchCharacter = document.querySelector<HTMLButtonElement>('#switch-chara
 const pause = document.querySelector<HTMLButtonElement>('#pause')!;
 const hatTrigger = document.querySelector<HTMLButtonElement>('#hat-trigger')!;
 const hatMenu = document.querySelector<HTMLDivElement>('#submenu-hat')!;
+const headphonesTrigger = document.querySelector<HTMLButtonElement>('#headphones-trigger')!;
+const headphonesMenu = document.querySelector<HTMLDivElement>('#submenu-headphones')!;
+const roomTrigger = document.querySelector<HTMLButtonElement>('#room-trigger')!;
+const roomMenu = document.querySelector<HTMLDivElement>('#submenu-room')!;
+const roomNote = document.querySelector<HTMLDivElement>('#room-note')!;
+const roomLeave = document.querySelector<HTMLButtonElement>('#room-leave')!;
+const scaleTrigger = document.querySelector<HTMLButtonElement>('#scale-trigger')!;
+const scaleMenu = document.querySelector<HTMLDivElement>('#submenu-scale')!;
+const opacityTrigger = document.querySelector<HTMLButtonElement>('#opacity-trigger')!;
+const opacityMenu = document.querySelector<HTMLDivElement>('#submenu-opacity')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
 const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
@@ -64,21 +116,38 @@ interface MenuLayoutMetrics {
   height: number;
 }
 
+interface SubmenuDef {
+  id: string;
+  trigger: HTMLButtonElement;
+  panel: HTMLDivElement;
+}
+
+const submenus: SubmenuDef[] = [
+  { id: 'hat', trigger: hatTrigger, panel: hatMenu },
+  { id: 'headphones', trigger: headphonesTrigger, panel: headphonesMenu },
+  { id: 'room', trigger: roomTrigger, panel: roomMenu },
+  { id: 'interact', trigger: interactTrigger, panel: interactMenu },
+  { id: 'scale', trigger: scaleTrigger, panel: scaleMenu },
+  { id: 'opacity', trigger: opacityTrigger, panel: opacityMenu },
+];
+
 let expandLeft = false;
+let openSubmenuId: string | null = null;
 let activeCategory: CategoryId | null = null;
 let usingCustomInteract = false;
 let hasInteractSubmenu = true;
 let currentSelectionVersion = 0;
+let currentState: PetMenuState | null = null;
 let closeTimer: number | undefined;
 let switchTimer: number | undefined;
 let refreshInFlight: Promise<void> | null = null;
 let refreshQueued = false;
 let lastMetrics: MenuLayoutMetrics = {
   rootWidth: 170,
-  level2Width: 112,
+  level2Width: 126,
   level3Width: 126,
-  width: 426,
-  height: 234,
+  width: 434,
+  height: 300,
 };
 
 function clearTimers() {
@@ -94,6 +163,28 @@ function menuItems(panel: HTMLElement): HTMLButtonElement[] {
 
 function activeInteractPanel(): HTMLDivElement {
   return usingCustomInteract ? customInteractMenu : interactMenu;
+}
+
+function submenuPanel(def: SubmenuDef): HTMLDivElement {
+  return def.id === 'interact' ? activeInteractPanel() : def.panel;
+}
+
+function submenuById(id: string): SubmenuDef | undefined {
+  return submenus.find((item) => item.id === id);
+}
+
+function submenuForTrigger(trigger: HTMLButtonElement): SubmenuDef | undefined {
+  return submenus.find((item) => item.trigger === trigger);
+}
+
+function submenuForPanel(panel: HTMLElement): SubmenuDef | undefined {
+  if (panel === customInteractMenu) return submenuById('interact');
+  return submenus.find((item) => item.panel === panel);
+}
+
+/** 当前可见的二级子菜单（隐藏入口的外部角色包不参与测量）。 */
+function visibleSubmenus(): SubmenuDef[] {
+  return submenus.filter((item) => !item.trigger.hidden);
 }
 
 function measurePanel(panel: HTMLDivElement, naturalHeight = true): { width: number; height: number } {
@@ -128,37 +219,26 @@ function measureCurrentMetrics(naturalHeight = true): MenuLayoutMetrics {
     };
   }
   const root = measurePanel(rootMenu, naturalHeight);
-  if (!hasInteractSubmenu) {
-    return {
-      rootWidth: root.width,
-      level2Width: 0,
-      level3Width: 0,
-      width: stageMargin * 2 + root.width,
-      height: stageMargin * 2 + root.height,
-    };
+  let level2Width = 0;
+  let level2Height = 0;
+  for (const def of visibleSubmenus()) {
+    if (def.id === 'interact' && !hasInteractSubmenu) continue;
+    const size = measurePanel(submenuPanel(def), naturalHeight);
+    if (size.width > level2Width) level2Width = size.width;
+    if (size.height > level2Height) level2Height = size.height;
   }
-  if (usingCustomInteract) {
-    const level2 = measurePanel(customInteractMenu, naturalHeight);
-    return {
-      rootWidth: root.width,
-      level2Width: level2.width,
-      level3Width: 0,
-      width: stageMargin * 2 + root.width + panelGap + level2.width,
-      height: stageMargin * 2 + Math.max(root.height, level2.height),
-    };
-  }
-  const level2 = measurePanel(interactMenu, naturalHeight);
-  const hat = measurePanel(hatMenu, naturalHeight);
-  const level2Width = Math.max(level2.width, hat.width);
-  const level2Height = Math.max(level2.height, hat.height);
   let level3Width = 0;
   let level3Height = 0;
-  for (const panel of categoryPanels.values()) {
-    const size = measurePanel(panel, naturalHeight);
-    if (size.width > level3Width) level3Width = size.width;
-    if (size.height > level3Height) level3Height = size.height;
+  if (!usingCustomInteract) {
+    for (const panel of categoryPanels.values()) {
+      const size = measurePanel(panel, naturalHeight);
+      if (size.width > level3Width) level3Width = size.width;
+      if (size.height > level3Height) level3Height = size.height;
+    }
   }
-  const width = stageMargin * 2 + root.width + panelGap + level2Width + panelGap + level3Width;
+  const width = stageMargin * 2 + root.width
+    + (level2Width > 0 ? panelGap + level2Width : 0)
+    + (level3Width > 0 ? panelGap + level3Width : 0);
   const height = stageMargin * 2 + Math.max(root.height, level2Height, level3Height);
   return {
     rootWidth: root.width,
@@ -221,11 +301,13 @@ function positionPanel(panel: HTMLDivElement, trigger: HTMLButtonElement) {
 
 function repositionOpenPanels() {
   applyPanelOffsets();
-  const level2Panel = activeInteractPanel();
-  if (!level2Panel.hidden) positionPanel(level2Panel, interactTrigger);
-  if (!hatMenu.hidden) positionPanel(hatMenu, hatTrigger);
+  for (const def of submenus) {
+    if (def.trigger.hidden) continue;
+    const panel = submenuPanel(def);
+    if (!panel.hidden) positionPanel(panel, def.trigger);
+  }
   if (activeCategory) {
-    const trigger = categoryTriggers.find(item => item.dataset.category === activeCategory);
+    const trigger = categoryTriggers.find((item) => item.dataset.category === activeCategory);
     const panel = categoryPanels.get(activeCategory);
     if (trigger && panel && !panel.hidden) positionPanel(panel, trigger);
   }
@@ -248,51 +330,48 @@ function closeCategoryMenu() {
 function closeSubmenus() {
   clearTimers();
   closeCategoryMenu();
-  interactMenu.hidden = true;
+  for (const def of submenus) {
+    def.panel.hidden = true;
+    def.panel.classList.remove('is-scrollable');
+    def.trigger.setAttribute('aria-expanded', 'false');
+  }
   customInteractMenu.hidden = true;
-  interactTrigger.setAttribute('aria-expanded', 'false');
-  hatMenu.hidden = true;
-  hatTrigger.setAttribute('aria-expanded', 'false');
+  customInteractMenu.classList.remove('is-scrollable');
+  openSubmenuId = null;
 }
 
-function openInteractMenu() {
-  if (!hasInteractSubmenu) return;
-  clearTimers();
-  const panel = activeInteractPanel();
-  if (panel.hidden) {
-    if (!hatMenu.hidden) {
-      hatMenu.hidden = true;
-      hatTrigger.setAttribute('aria-expanded', 'false');
-    }
-    applyPanelOffsets();
-    panel.hidden = false;
-    interactTrigger.setAttribute('aria-expanded', 'true');
-    positionPanel(panel, interactTrigger);
-  }
+function focusSubmenuDefault(panel: HTMLDivElement) {
+  const checked = panel.querySelector<HTMLButtonElement>('[aria-checked="true"]');
+  (checked ?? menuItems(panel)[0])?.focus();
 }
 
-function openHatMenu() {
-  if (hatTrigger.hidden) return;
+function openSubmenu(id: string) {
+  const def = submenuById(id);
+  if (!def || def.trigger.hidden) return;
   clearTimers();
-  if (hatMenu.hidden) {
-    closeCategoryMenu();
-    interactMenu.hidden = true;
-    customInteractMenu.hidden = true;
-    interactTrigger.setAttribute('aria-expanded', 'false');
-    applyPanelOffsets();
-    hatMenu.hidden = false;
-    hatTrigger.setAttribute('aria-expanded', 'true');
-    positionPanel(hatMenu, hatTrigger);
+  if (openSubmenuId === id) return;
+  closeCategoryMenu();
+  for (const other of submenus) {
+    if (other.id === id) continue;
+    other.panel.hidden = true;
+    other.trigger.setAttribute('aria-expanded', 'false');
   }
+  customInteractMenu.hidden = true;
+  openSubmenuId = id;
+  applyPanelOffsets();
+  const panel = submenuPanel(def);
+  panel.hidden = false;
+  def.trigger.setAttribute('aria-expanded', 'true');
+  positionPanel(panel, def.trigger);
 }
 
 function openCategoryMenu(category: CategoryId) {
-  openInteractMenu();
+  openSubmenu('interact');
   window.clearTimeout(switchTimer);
   switchTimer = undefined;
   if (activeCategory === category) return;
   closeCategoryMenu();
-  const trigger = categoryTriggers.find(item => item.dataset.category === category);
+  const trigger = categoryTriggers.find((item) => item.dataset.category === category);
   const panel = categoryPanels.get(category);
   if (!trigger || !panel) return;
   activeCategory = category;
@@ -303,7 +382,7 @@ function openCategoryMenu(category: CategoryId) {
 }
 
 function scheduleCloseSubmenus() {
-  if (interactMenu.hidden && customInteractMenu.hidden && hatMenu.hidden) return;
+  if (openSubmenuId === null) return;
   window.clearTimeout(closeTimer);
   closeTimer = window.setTimeout(closeSubmenus, closeDelayMs);
 }
@@ -347,7 +426,117 @@ function applyCharacter(character: Character) {
   }
 }
 
+// ---- 动态子菜单（耳机 / 尺寸 / 透明度 / 房间） ----
+
+function groupLabel(text: string): HTMLDivElement {
+  const label = document.createElement('div');
+  label.className = 'menu-group-label';
+  label.setAttribute('role', 'presentation');
+  label.textContent = text;
+  return label;
+}
+
+function radioButton(label: string, checked: boolean): HTMLButtonElement {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.setAttribute('role', 'menuitemradio');
+  btn.setAttribute('aria-checked', String(checked));
+  btn.textContent = label;
+  return btn;
+}
+
+function colorButton(label: string, swatch: string | undefined, checked: boolean): HTMLButtonElement {
+  const btn = radioButton('', checked);
+  if (swatch) {
+    const dot = document.createElement('span');
+    dot.className = 'menu-swatch';
+    dot.style.background = swatch;
+    dot.setAttribute('aria-hidden', 'true');
+    btn.append(dot);
+  }
+  btn.append(document.createTextNode(label));
+  return btn;
+}
+
+function renderHeadphonesMenu(state: PetMenuState): void {
+  const hp = state.headphones ?? { enabled: false, model: BUILTIN_AIRPODS_MAX_ID, color: '' };
+  const character = state.character === '布布' ? '布布' : '一二';
+  headphonesMenu.replaceChildren();
+
+  headphonesMenu.append(groupLabel('佩戴'));
+  const off = radioButton('不戴耳机', !hp.enabled);
+  off.addEventListener('click', () => dismiss({ headphones: false }));
+  const on = radioButton('戴上耳机', hp.enabled);
+  on.addEventListener('click', () => dismiss({ headphones: true }));
+  headphonesMenu.append(off, on);
+
+  headphonesMenu.append(groupLabel('型号'));
+  for (const model of HEADPHONE_MODELS) {
+    const btn = radioButton(model.label, hp.model === model.id);
+    btn.dataset.hpModel = model.id;
+    btn.addEventListener('click', () => dismiss({ headphoneModel: model.id }));
+    headphonesMenu.append(btn);
+  }
+
+  const colors: readonly { id: string; label: string; swatch?: string }[] = hp.model === BEIHAI_BEAR_MODEL_ID
+    ? BEIHAI_BEAR_COLORS
+    : hp.model === EARPODS_MODEL_ID
+      ? []
+      : AIRPODS_MAX_COLORS;
+  if (colors.length > 0) {
+    headphonesMenu.append(groupLabel('颜色'));
+    const activeColor = hp.model === BEIHAI_BEAR_MODEL_ID
+      ? (BEIHAI_BEAR_COLORS.some((c) => c.id === hp.color) ? hp.color : resolveBeihaiBearColor(character, hp.color))
+      : resolveAirPodsMaxColor(character, hp.color);
+    for (const color of colors) {
+      const btn = colorButton(color.label, color.swatch, color.id === activeColor);
+      btn.dataset.hpColor = color.id;
+      btn.addEventListener('click', () => dismiss({ headphoneColor: color.id }));
+      headphonesMenu.append(btn);
+    }
+  }
+}
+
+function renderPresetMenu(
+  panel: HTMLDivElement,
+  presets: readonly number[],
+  current: number | undefined,
+  toPayload: (value: number) => MenuActionPayload,
+): void {
+  panel.replaceChildren();
+  for (const value of presets) {
+    const btn = radioButton(`${value}%`, value === current);
+    btn.dataset.preset = String(value);
+    btn.addEventListener('click', () => dismiss(toPayload(value)));
+    panel.append(btn);
+  }
+}
+
+function renderRoomMenu(state: PetMenuState): void {
+  const room = state.room;
+  if (!room) {
+    roomNote.textContent = '中继未启动';
+    roomLeave.hidden = true;
+    return;
+  }
+  if (room.joined) {
+    roomNote.textContent = room.connected ? `已加入「${room.room}」` : `正在加入「${room.room}」…`;
+    roomLeave.hidden = false;
+  } else {
+    roomNote.textContent = room.room ? '在线，未加入房间' : '在线，还没设置房间';
+    roomLeave.hidden = true;
+  }
+}
+
+function renderDynamicMenus(state: PetMenuState): void {
+  renderHeadphonesMenu(state);
+  renderPresetMenu(scaleMenu, SCALE_PRESETS, state.scale, (value) => ({ scale: value }));
+  renderPresetMenu(opacityMenu, OPACITY_PRESETS, state.opacity, (value) => ({ opacity: value }));
+  renderRoomMenu(state);
+}
+
 function applyMenuState(state: PetMenuState) {
+  currentState = state;
   currentSelectionVersion = state.selectionVersion ?? 0;
   // 对方窗口右键：切到互动面板，主菜单整组藏起来；主题跟「右键的是谁」走。
   peerMode = Boolean(state.peerId);
@@ -357,12 +546,14 @@ function applyMenuState(state: PetMenuState) {
     applyCharacter(state.peerCharacter === '布布' ? '布布' : '一二');
     return;
   }
+  renderDynamicMenus(state);
   const isBuiltin = state.isBuiltin !== false;
   if (isBuiltin) {
     usingCustomInteract = false;
     hasInteractSubmenu = true;
     interactTrigger.hidden = false;
     hatTrigger.hidden = false;
+    headphonesTrigger.hidden = false;
     applyCharacter(state.character);
     applyHat(state.hat);
     if (state.switchLabel) switchCharacter.textContent = state.switchLabel;
@@ -372,6 +563,7 @@ function applyMenuState(state: PetMenuState) {
 
   delete document.documentElement.dataset.character;
   hatTrigger.hidden = true;
+  headphonesTrigger.hidden = true;
   document.documentElement.dataset.theme = state.theme === 'cool' ? 'cool' : 'warm';
   switchCharacter.textContent = state.switchLabel || '切换搭档';
 
@@ -457,7 +649,7 @@ function refresh(): Promise<void> {
       while (refreshQueued) {
         refreshQueued = false;
         if (resized) {
-          await new Promise<void>(resolve => window.requestAnimationFrame(() => resolve()));
+          await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
         }
         resized = await runRefreshPass();
       }
@@ -496,20 +688,12 @@ for (const item of peerMenu.querySelectorAll<HTMLButtonElement>('[data-touch]'))
   });
 }
 for (const item of rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')) {
-  if (item === interactTrigger) {
-    item.addEventListener('pointerenter', () => openInteractMenu());
-    item.addEventListener('click', event => {
-      openInteractMenu();
-      if (event.detail === 0) menuItems(activeInteractPanel())[0]?.focus();
-    });
-  } else if (item === hatTrigger) {
-    item.addEventListener('pointerenter', () => openHatMenu());
-    item.addEventListener('click', event => {
-      openHatMenu();
-      if (event.detail === 0) {
-        const checked = hatMenu.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-        (checked ?? menuItems(hatMenu)[0])?.focus();
-      }
+  const def = submenuForTrigger(item);
+  if (def) {
+    item.addEventListener('pointerenter', () => openSubmenu(def.id));
+    item.addEventListener('click', (event) => {
+      openSubmenu(def.id);
+      if (event.detail === 0) focusSubmenuDefault(submenuPanel(def));
     });
   } else {
     item.addEventListener('pointerenter', () => scheduleCloseSubmenus());
@@ -517,15 +701,13 @@ for (const item of rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem
   }
 }
 
-interactMenu.addEventListener('pointerenter', () => {
-  window.clearTimeout(closeTimer);
-  closeTimer = undefined;
-});
+for (const def of submenus) {
+  def.panel.addEventListener('pointerenter', () => {
+    window.clearTimeout(closeTimer);
+    closeTimer = undefined;
+  });
+}
 customInteractMenu.addEventListener('pointerenter', () => {
-  window.clearTimeout(closeTimer);
-  closeTimer = undefined;
-});
-hatMenu.addEventListener('pointerenter', () => {
   window.clearTimeout(closeTimer);
   closeTimer = undefined;
 });
@@ -534,12 +716,17 @@ for (const item of hatMenu.querySelectorAll<HTMLButtonElement>('[data-hat]')) {
     if (item.dataset.hat) dismiss({ hat: item.dataset.hat });
   });
 }
+for (const item of roomMenu.querySelectorAll<HTMLButtonElement>('[data-action]')) {
+  item.addEventListener('click', () => {
+    if (item.dataset.action) dismiss(item.dataset.action);
+  });
+}
 
 for (const trigger of categoryTriggers) {
   const category = trigger.dataset.category as CategoryId | undefined;
   if (!category) continue;
   trigger.addEventListener('pointerenter', () => scheduleCategorySwitch(category));
-  trigger.addEventListener('click', event => {
+  trigger.addEventListener('click', (event) => {
     openCategoryMenu(category);
     if (event.detail === 0) {
       const panel = categoryPanels.get(category);
@@ -559,19 +746,27 @@ for (const panel of categoryPanels.values()) {
   }
 }
 
-document.addEventListener('pointerdown', event => {
+document.addEventListener('pointerdown', (event) => {
   if (!(event.target instanceof Element) || !event.target.closest('[role="menu"]')) {
     dismiss();
   }
 });
 
-document.addEventListener('keydown', event => {
+document.addEventListener('keydown', (event) => {
   const active = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
   const activePanel = active?.closest<HTMLDivElement>('[role="menu"]') ?? rootMenu;
   const panelItems = menuItems(activePanel);
   const current = active ? panelItems.indexOf(active) : -1;
   const openKey = expandLeft ? 'ArrowLeft' : 'ArrowRight';
   const closeKey = expandLeft ? 'ArrowRight' : 'ArrowLeft';
+  const closeLevel2 = (): boolean => {
+    const def = submenuForPanel(activePanel);
+    if (!def) return false;
+    event.preventDefault();
+    closeSubmenus();
+    def.trigger.focus();
+    return true;
+  };
 
   switch (event.key) {
     case 'Tab':
@@ -581,31 +776,21 @@ document.addEventListener('keydown', event => {
     case 'Escape':
       event.preventDefault();
       if (activePanel.dataset.categoryPanel) {
-        const trigger = categoryTriggers.find(item => item.dataset.category === activeCategory);
+        const trigger = categoryTriggers.find((item) => item.dataset.category === activeCategory);
         closeCategoryMenu();
         trigger?.focus();
-      } else if (activePanel === interactMenu || activePanel === customInteractMenu) {
-        closeSubmenus();
-        interactTrigger.focus();
-      } else if (activePanel === hatMenu) {
-        closeSubmenus();
-        hatTrigger.focus();
+      } else if (closeLevel2()) {
+        // 已收起并回到触发项
       } else {
         dismiss();
       }
       return;
     case openKey:
-      if (active === interactTrigger) {
+      if (active && submenuForTrigger(active)) {
+        const def = submenuForTrigger(active)!;
         event.preventDefault();
-        openInteractMenu();
-        menuItems(activeInteractPanel())[0]?.focus();
-        return;
-      }
-      if (active === hatTrigger) {
-        event.preventDefault();
-        openHatMenu();
-        const checked = hatMenu.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-        (checked ?? menuItems(hatMenu)[0])?.focus();
+        openSubmenu(def.id);
+        focusSubmenuDefault(submenuPanel(def));
         return;
       }
       if (active?.dataset.category) {
@@ -619,24 +804,13 @@ document.addEventListener('keydown', event => {
       return;
     case closeKey:
       if (activePanel.dataset.categoryPanel) {
-        const trigger = categoryTriggers.find(item => item.dataset.category === activeCategory);
+        const trigger = categoryTriggers.find((item) => item.dataset.category === activeCategory);
         event.preventDefault();
         closeCategoryMenu();
         trigger?.focus();
         return;
       }
-      if (activePanel === interactMenu || activePanel === customInteractMenu) {
-        event.preventDefault();
-        closeSubmenus();
-        interactTrigger.focus();
-        return;
-      }
-      if (activePanel === hatMenu) {
-        event.preventDefault();
-        closeSubmenus();
-        hatTrigger.focus();
-        return;
-      }
+      closeLevel2();
       return;
     case 'Home':
       if (!panelItems.length) return;
@@ -673,7 +847,7 @@ document.addEventListener('keydown', event => {
   }
 });
 
-document.addEventListener('contextmenu', event => {
+document.addEventListener('contextmenu', (event) => {
   event.preventDefault();
   if (!(event.target instanceof Element) || !event.target.closest('[role="menu"]')) {
     dismiss();
@@ -684,6 +858,14 @@ const currentWindow = tauri?.window.getCurrentWindow();
 void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
   if (!usingCustomInteract) applyCharacter(payload.character);
   applyHat(payload.hat);
+  if (!currentState || peerMode) return;
+  if (typeof payload.scale === 'number') currentState.scale = payload.scale;
+  if (typeof payload.opacity === 'number') currentState.opacity = payload.opacity;
+  if (payload.accessories !== undefined || typeof payload.headphones === 'boolean') {
+    const hp = headphonePreference(payload.accessories ?? {}, payload.headphones === true);
+    currentState.headphones = { enabled: hp.enabled, model: hp.model, color: hp.color ?? '' };
+  }
+  renderDynamicMenus(currentState);
 }).catch(console.error);
 void currentWindow?.listen('pet-menu-opened', () => {
   void refresh().catch(console.error);

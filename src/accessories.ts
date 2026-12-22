@@ -92,7 +92,7 @@ export function resolveBeihaiBearColor(character: LegacyCharacterName, color?: s
 // 原键保存总开关、型号和 Max 配色，北海巨熊的颜色单独记忆。
 const HEADPHONE_KEY = accessoryStorageKey('builtin', '', BUILTIN_AIRPODS_MAX_ID);
 export const BEIHAI_COLOR_KEY = accessoryStorageKey('builtin', '', BEIHAI_BEAR_MODEL_ID);
-const HEADPHONE_MODELS = Object.freeze([
+export const HEADPHONE_MODELS = Object.freeze([
   Object.freeze({ id: BUILTIN_AIRPODS_MAX_ID, label: 'BearPods Max' }),
   Object.freeze({ id: EARPODS_MODEL_ID, label: 'BearPods' }),
   Object.freeze({ id: BEIHAI_BEAR_MODEL_ID, label: '北海巨熊' }),

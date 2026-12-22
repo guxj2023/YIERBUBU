@@ -26,32 +26,11 @@
               </select>
             </label>
           </section>
-          <section aria-labelledby="appearance-title">
-            <h2 id="appearance-title">外观</h2>
-            <fieldset class="choice-row">
-              <legend>内置角色</legend>
-              <div class="choices">
-                <label><input type="radio" name="character" value="一二"><span>一二</span></label>
-                <label><input type="radio" name="character" value="布布"><span>布布</span></label>
-              </div>
-            </fieldset>
-            <div class="range-row">
-              <div class="range-heading">
-                <label for="pet-scale">尺寸</label>
-                <output id="scale-value" for="pet-scale" aria-live="off">100%</output>
-              </div>
-              <input type="range" id="pet-scale" name="scale" min="25" max="150" step="1" value="100" aria-valuetext="100%">
-              <div class="range-limits" aria-hidden="true"><span>25%</span><span>150%</span></div>
-            </div>
-            <div class="range-row">
-              <div class="range-heading">
-                <label for="pet-opacity">透明度</label>
-                <output id="opacity-value" for="pet-opacity" aria-live="off">100%</output>
-              </div>
-              <input type="range" id="pet-opacity" name="opacity" min="10" max="100" step="1" value="100" aria-valuetext="100%">
-              <div class="range-limits" aria-hidden="true"><span>10%</span><span>100%</span></div>
-            </div>
-            <div id="appearance-accessories" hidden></div>
+          <!-- 内置角色的配饰（耳机、帽子）和尺寸/透明度都在桌宠右键菜单里改；
+               外置角色包自定义的配饰仍在这里配置，没有配饰时整块隐藏。 -->
+          <section id="appearance-section" aria-labelledby="appearance-title" hidden>
+            <h2 id="appearance-title">配饰</h2>
+            <div id="appearance-accessories"></div>
           </section>
           <section aria-labelledby="window-title">
             <h2 id="window-title">窗口</h2>
@@ -125,21 +104,6 @@
               </label>
             </fieldset>
             <p id="rest-reminder-rule">转椅摸鱼或偷偷玩手机时，重新计时。</p>
-          </section>
-          <section aria-labelledby="room-title" id="room-section">
-            <h2 id="room-title">房间</h2>
-            <fieldset id="room-fields">
-              <label class="room-row">昵称<input type="text" id="room-nick" maxlength="20" autocomplete="off"></label>
-              <label class="room-row">房间码<input type="text" id="room-code" maxlength="32" autocomplete="off" placeholder="例如 yierbubu"></label>
-              <label class="switch-row" id="room-auto-row">
-                记住，下次自动加入
-                <input type="checkbox" id="room-auto" checked>
-              </label>
-              <div class="room-actions">
-                <button type="button" id="room-action">加入房间</button>
-              </div>
-            </fieldset>
-            <p class="field-hint" id="room-hint">加入后，房间里的人能看到你的桌宠在做什么</p>
           </section>
           <section id="character-packs-panel" aria-labelledby="character-packs-title" hidden>
             <div class="switch-row pack-toolbar">

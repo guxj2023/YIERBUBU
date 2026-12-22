@@ -98,6 +98,7 @@ fn main() {
             desktop::load_character_pack,
             desktop::set_autostart,
             desktop::open_pet_settings,
+            desktop::open_pet_room,
             desktop::open_pet_menu,
             desktop::start_pet_dragging,
             updater::check_for_updates,

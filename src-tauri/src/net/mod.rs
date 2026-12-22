@@ -304,6 +304,18 @@ impl Hub {
             .map(|p| p.character.clone())
     }
 
+    /// 右键菜单「房间」子菜单用：记住的房间码、昵称、自动加入、是否已加入、是否已连上。
+    pub fn room_menu_status(&self) -> (String, String, bool, bool, bool) {
+        let config = self.config.lock().unwrap().clone();
+        (
+            config.room,
+            config.nickname,
+            config.auto_join,
+            *self.joined.lock().unwrap(),
+            self.outbound.lock().unwrap().is_some(),
+        )
+    }
+
     /// 给窗口布局用：当前房间里都有谁。
     pub fn peers_snapshot(&self) -> Vec<PeerView> {
         self.peers.lock().unwrap().clone()
