@@ -154,6 +154,28 @@
             <p id="pack-status" role="status" aria-live="polite" hidden></p>
             <ul id="character-pack-list" class="pack-list" aria-label="已安装的角色包"></ul>
           </section>
+          <section id="stats" aria-labelledby="stats-title" hidden>
+            <h2 id="stats-title">今日使用统计</h2>
+            <div class="stats-today">
+              <div class="stat">
+                <output id="stat-keys" aria-label="今日按键">0</output>
+                <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9h.1M10 9h.1M14 9h.1M18 9h.1M6 12h.1M10 12h.1M14 12h.1M18 12h.1M8 15h8"/></svg>按键</span>
+              </div>
+              <div class="stat">
+                <output id="stat-clicks" aria-label="今日点击">0</output>
+                <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 9 5 13 2.5-5.5L22 14 9 9ZM4 4l2 2M10 2v3M2 10h3M4 16l2-2M16 4l-2 2"/></svg>点击</span>
+              </div>
+              <div class="stat">
+                <output id="stat-scrolls" aria-label="今日滚轮">0</output>
+                <span><svg aria-hidden="true" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 6v4"/></svg>滚轮</span>
+              </div>
+              <div class="stat" title="按鼠标移动量估算">
+                <output id="stat-distance" aria-label="今日鼠标移动">0 m</output>
+                <span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M9 5l3-3 3 3M9 19l3 3 3-3M5 9l-3 3 3 3M19 9l3 3-3 3"/></svg>鼠标移动</span>
+              </div>
+            </div>
+            <p id="stats-error" role="status" hidden>暂时无法读取本机使用统计。</p>
+          </section>
         </fieldset>
         <p role="status" id="settings-status" hidden></p>
       </form>

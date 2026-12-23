@@ -9,6 +9,7 @@ mod windows;
 pub use self::windows::PetInput;
 #[cfg(target_os = "linux")]
 pub mod linux;
+pub(crate) mod stats;
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -48,6 +49,7 @@ enum PetAction {
 
 impl PetAction {
     fn emit(&self, app: &AppHandle) {
+        stats::record_action(app, self);
         // 精确操作：发给中继，它会同时转给对方桌宠和状态页。
         match self {
             #[cfg(target_os = "macos")]

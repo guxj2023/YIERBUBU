@@ -81,6 +81,8 @@ fn main() {
         .setup(|app| {
             #[cfg(windows)]
             game_mode::log_startup("desktop setup", "begin");
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::setup(app.handle());
             let result = desktop::setup(app);
             #[cfg(windows)]
             {
@@ -122,6 +124,8 @@ fn main() {
             linux_presentation::present_pet_frame,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             music::set_music_monitor,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::get_input_stats,
             #[cfg(windows)]
             game_mode::restart_in_game_mode,
             // 陪伴模式的命令是纯网络逻辑，三个平台都注册 —— net::setup 本来也
@@ -247,6 +251,8 @@ fn main() {
             if let Some(input) = app.try_state::<pet_input::linux::PetInput>() {
                 input.stop();
             }
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::flush(app);
             desktop::flush_settings(app);
         }
     });

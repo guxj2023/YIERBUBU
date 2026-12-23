@@ -1473,6 +1473,7 @@ async function runTests(port, baseUrl) {
         scaleInput: Boolean(document.querySelector('#pet-scale')),
         opacityInput: Boolean(document.querySelector('#pet-opacity')),
         roomInput: Boolean(document.querySelector('#room-code')),
+        statsHidden: document.querySelector('#stats')?.hidden === true,
       };
     `);
     assert(info.panelHidden && info.panelDisplay === 'none' && !info.importVisible, `Browser settings must hide pack panel: ${JSON.stringify(info)}`);
@@ -1480,6 +1481,7 @@ async function runTests(port, baseUrl) {
       info.radios.length === 0 && info.appearanceHidden && !info.scaleInput && !info.opacityInput && !info.roomInput,
       `Builtin appearance/size/opacity/room controls should move to the pet menu: ${JSON.stringify(info)}`,
     );
+    assert(info.statsHidden, 'Local statistics should stay hidden outside the desktop app');
     results.push('browser-settings-hides-pack-panel');
   });
 
@@ -1516,6 +1518,7 @@ async function runTests(port, baseUrl) {
       core: {
         async invoke(cmd, args) {
           window.__mockState.invokes.push({ cmd, args });
+          if (cmd === 'get_input_stats') return window.__mockState.stats ?? { keys: 0, clicks: 0, scrolls: 0, mousePx: 0 };
           if (cmd === 'ai_status' || cmd === 'set_ai_preferences' || cmd === 'clear_ai_sessions') {
             window.__mockState.ai = args?.preferences ?? window.__mockState.ai ??
               { codex: false, claude: false, reactions: false, team: false,
@@ -1679,6 +1682,34 @@ async function runTests(port, baseUrl) {
       `Settings share actions mismatch: ${JSON.stringify(shareResult)}`,
     );
     results.push('desktop-settings-pack-ui');
+  });
+
+  await withPage(port, 340, 720, settingsMockScript, async ({ cdp, goto, evalJson }) => {
+    await goto(baseUrl + '/settings.html');
+    const stats = await evalJson(`
+      const panel = document.querySelector('#stats');
+      const values = () => [...panel.querySelectorAll('output')].map(el => el.value).join('|');
+      const initial = values();
+      window.__mockState.stats = { keys: 12345, clicks: 2396, scrolls: 1391, mousePx: 1304000 };
+      document.dispatchEvent(new Event('visibilitychange'));
+      await new Promise(resolve => setTimeout(resolve, 20));
+      return {
+        initial, today: values(),
+        visible: !panel.hidden && panel.querySelector('#stats-error').hidden,
+        fits: document.documentElement.scrollWidth <= innerWidth,
+      };
+    `);
+    assert(stats.visible && stats.fits && stats.initial === '0|0|0|0 m' && stats.today === '12,345|2,396|1,391|326 m',
+      'Incorrect local input totals: ' + JSON.stringify(stats));
+    for (const width of [340, 440]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
+      const layout = await evalJson(`
+        const grid = document.querySelector('.stats-today');
+        return { columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length, fits: grid.scrollWidth <= grid.clientWidth };
+      `);
+      assert(layout.fits && layout.columns === (width === 340 ? 2 : 4), 'Incorrect statistics layout at ' + width);
+    }
+    results.push('desktop-local-input-stats');
   });
 
   // 3. Desktop mode: pet-menu.html (builtin 3-level + 0-action external + custom-action external + 150% font scaling)

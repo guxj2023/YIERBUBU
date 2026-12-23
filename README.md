@@ -202,6 +202,7 @@
         <li><strong>窗口与启动</strong>：一键开关始终置顶、开机自启动；macOS 支持「在全屏应用上方显示」，Windows 支持以管理员身份运行与自启的<strong>游戏模式</strong></li>
         <li><strong>键鼠与交互</strong>：开关 3D 按键投影（默认关闭），自定义 <code>87 / 98 / 104 / 108</code> 键布局与键鼠正反方向</li>
         <li><strong>休息提醒</strong>：自定义提醒间隔与触发条件</li>
+        <li><strong>使用统计</strong>　查看今日按键、点击、滚轮次数和估算的鼠标移动距离。</li>
         <li><strong>版本与更新</strong>：支持手动或启动自动检查更新（优先 GitCode，回退 GitHub），确认后安装；自建发布见 <a href="docs/release-guide.md">三平台发版指南</a></li>
       </ul>
     </td>
@@ -219,7 +220,11 @@
 </table>
 
 > [!NOTE]
-> **本地隐私与配置持久化**：其他窗口获得焦点时，所有键盘与鼠标输入仍由前台应用正常接收，桌宠仅在本机内存中使用动作事件驱动画面动画，不记录也不上传任何输入内容。所有偏好设置与窗口坐标自动保存在：
+> **使用统计与联机同步**　统计数据保存在与 `desktop.json` 同目录的 `stats.json`，最多保留 400 个有记录的日期。文件只包含每日汇总、各键位次数和每小时按键总数，不保存输入文本、按键顺序或鼠标轨迹。统计文件不会上传。
+>
+> 加入陪伴房间后，桌宠会通过中继同步实时键鼠动作，包括物理键码。退出房间即可停止同步，本地统计仍可使用。
+>
+> **配置文件**　桌宠偏好与窗口坐标保存在以下位置。
 > - Windows：`%APPDATA%\local.yierbubu.app\desktop.json`
 > - macOS：`~/Library/Application Support/local.yierbubu.desktop/desktop.json`
 > - Linux：`~/.config/local.yierbubu.app/desktop.json`（支持 `XDG_CONFIG_HOME`）
