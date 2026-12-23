@@ -4,15 +4,18 @@ use std::{
 };
 
 use serde::Serialize;
-use tauri::{async_runtime, AppHandle, Emitter, Manager, State, Url, WebviewWindowBuilder};
+use tauri::{
+    async_runtime, AppHandle, Emitter, Manager, PhysicalPosition, State, Url, WebviewWindow,
+    WebviewWindowBuilder,
+};
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::desktop::{self, Desktop, UpdateMode};
 
-pub const GITCODE_MANIFEST_URL: &str =
-    "https://raw.gitcode.com/RedIce007/YIERBUBU/raw/main/updater/latest-gitcode.json";
+pub const RELAY_MANIFEST_URL: &str =
+    "https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT";
 pub const GITHUB_MANIFEST_URL: &str =
-    "https://github.com/RedIce007/YIERBUBU/releases/latest/download/latest.json";
+    "https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json";
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const AUTO_CHECK_DELAY: Duration = Duration::from_secs(3);
@@ -21,7 +24,7 @@ const CHECK_FAILED_MESSAGE: &str = "检查更新失败，请检查网络后重�
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UpdateSource {
-    GitCode,
+    Relay,
     GitHub,
 }
 
@@ -41,6 +44,8 @@ pub struct UpdatePromptState {
     pub version: String,
     pub notes: String,
     pub allow_ignore_version: bool,
+    /// 当前版本低于清单里的 minSupportedVersion：必须完成更新才能继续使用。
+    pub forced: bool,
     pub phase: UpdatePhase,
     pub downloaded: u64,
     pub total: Option<u64>,
@@ -85,6 +90,14 @@ impl UpdaterManager {
             )
         })
     }
+
+    fn forced_pending(&self) -> bool {
+        self.pending
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|entry| entry.prompt.forced)
+    }
 }
 
 pub fn normalize_version(version: &str) -> &str {
@@ -93,6 +106,40 @@ pub fn normalize_version(version: &str) -> &str {
         .strip_prefix('v')
         .or_else(|| trimmed.strip_prefix('V'))
         .unwrap_or(trimmed)
+}
+
+/// 解析 SemVer 的 主.次.修订 三段数字；预发布/构建后缀忽略，解析失败返回 None。
+fn parse_semver_core(version: &str) -> Option<(u64, u64, u64)> {
+    let core = normalize_version(version)
+        .split(['-', '+'])
+        .next()
+        .unwrap_or("");
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+/// 清单顶层可带 `minSupportedVersion`：当前版本低于它时客户端必须更新。
+/// 字段缺省或格式不合法时不强制，避免手滑写错清单把所有人锁在更新窗口里。
+fn requires_forced_update(current_version: &str, raw_json: &serde_json::Value) -> bool {
+    let Some(min_supported) = raw_json
+        .get("minSupportedVersion")
+        .and_then(|value| value.as_str())
+    else {
+        return false;
+    };
+    let (Some(current), Some(minimum)) = (
+        parse_semver_core(current_version),
+        parse_semver_core(min_supported),
+    ) else {
+        return false;
+    };
+    current < minimum
 }
 
 fn should_skip_auto_update(target_version: &str, ignored_version: Option<&str>) -> bool {
@@ -106,6 +153,7 @@ fn build_endpoint_updater(
     endpoint: &str,
 ) -> Result<tauri_plugin_updater::Updater, String> {
     let url = Url::parse(endpoint).map_err(|error| format!("invalid update URL: {error}"))?;
+    #[allow(unused_mut)]
     let mut builder = app
         .updater_builder()
         .endpoints(vec![url])
@@ -124,29 +172,65 @@ fn build_endpoint_updater(
     builder.build().map_err(|error| error.to_string())
 }
 
+/// 检查更新失败的分类：
+/// - `NoManifest`：源正常响应了，但返回的不是可用清单（Tauri 插件把任何非 2xx 状态都归成
+///   `ReleaseNotFound`）。仓库还没发过 Release 时 GitHub 返回 404，这种情况应算「暂无更新」；
+/// - `Failed`：网络错误、超时、清单解析失败等真正需要提示用户重试的情况。
+#[derive(Debug, PartialEq, Eq)]
+enum CheckFailure {
+    NoManifest(String),
+    Failed(String),
+}
+
+impl CheckFailure {
+    fn message(&self) -> &str {
+        match self {
+            Self::NoManifest(message) | Self::Failed(message) => message,
+        }
+    }
+}
+
+fn classify_check_error(source: UpdateSource, error: tauri_plugin_updater::Error) -> CheckFailure {
+    match error {
+        tauri_plugin_updater::Error::ReleaseNotFound => {
+            CheckFailure::NoManifest(format!("{source:?} update check returned no manifest"))
+        }
+        other => CheckFailure::Failed(format!("{source:?} update check failed: {other}")),
+    }
+}
+
 async fn check_single_source(
     app: &AppHandle,
     source: UpdateSource,
     endpoint: &str,
-) -> Result<Option<Update>, String> {
-    let updater = build_endpoint_updater(app, endpoint)?;
+) -> Result<Option<Update>, CheckFailure> {
+    let updater = build_endpoint_updater(app, endpoint).map_err(|error| {
+        CheckFailure::Failed(format!("{source:?} update check failed: {error}"))
+    })?;
     match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
         Ok(Ok(update)) => Ok(update),
-        Ok(Err(error)) => Err(format!("{source:?} update check failed: {error}")),
-        Err(_) => Err(format!("{source:?} update check timed out")),
+        Ok(Err(error)) => Err(classify_check_error(source, error)),
+        Err(_) => Err(CheckFailure::Failed(format!(
+            "{source:?} update check timed out"
+        ))),
     }
 }
 
 async fn check_with_fallback(app: &AppHandle) -> Result<Option<(UpdateSource, Update)>, String> {
-    match check_single_source(app, UpdateSource::GitCode, GITCODE_MANIFEST_URL).await {
-        Ok(Some(update)) => Ok(Some((UpdateSource::GitCode, update))),
+    match check_single_source(app, UpdateSource::Relay, RELAY_MANIFEST_URL).await {
+        Ok(Some(update)) => Ok(Some((UpdateSource::Relay, update))),
         Ok(None) => Ok(None),
-        Err(gitcode_error) => {
-            eprintln!("{gitcode_error}; falling back to GitHub");
+        Err(relay_error) => {
+            eprintln!("{}; falling back to GitHub", relay_error.message());
             match check_single_source(app, UpdateSource::GitHub, GITHUB_MANIFEST_URL).await {
                 Ok(Some(update)) => Ok(Some((UpdateSource::GitHub, update))),
                 Ok(None) => Ok(None),
-                Err(github_error) => {
+                // GitHub 也返回非成功状态（仓库还没发过 Release 时是 404）：确实没有可用更新。
+                Err(CheckFailure::NoManifest(message)) => {
+                    eprintln!("{message}; treating as no update available");
+                    Ok(None)
+                }
+                Err(CheckFailure::Failed(github_error)) => {
                     eprintln!("{github_error}");
                     Err(CHECK_FAILED_MESSAGE.into())
                 }
@@ -161,11 +245,69 @@ fn emit_update_state(app: &AppHandle, state: &UpdatePromptState) {
     }
 }
 
+/// 更新提示在屏幕上的落点（物理像素）。普通提醒像通知一样贴主屏工作区右下角（留 16 逻辑像素边距）；
+/// 强制更新是必须处理的弹窗，仍然居中。`area` = (x, y, width, height)。
+fn prompt_position(
+    area: (i32, i32, u32, u32),
+    window_size: (u32, u32),
+    scale: f64,
+    bottom_right: bool,
+) -> PhysicalPosition<i32> {
+    let (area_x, area_y, area_width, area_height) = area;
+    let (width, height) = (window_size.0 as i32, window_size.1 as i32);
+    let (x, y) = if bottom_right {
+        let margin = (16.0 * scale).round() as i32;
+        (
+            area_x + (area_width as i32 - width - margin).max(0),
+            area_y + (area_height as i32 - height - margin).max(0),
+        )
+    } else {
+        (
+            area_x + ((area_width as i32 - width) / 2).max(0),
+            area_y + ((area_height as i32 - height) / 2).max(0),
+        )
+    };
+    PhysicalPosition::new(x, y)
+}
+
+/// 把更新窗放进主屏工作区：普通更新右下角，强制更新居中。按实际外框尺寸算，标题栏也留在屏幕内。
+fn place_update_window(window: &WebviewWindow, bottom_right: bool) -> tauri::Result<()> {
+    let monitor = window
+        .primary_monitor()?
+        .or_else(|| window.current_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return Ok(());
+    };
+    let area = monitor.work_area();
+    let size = window.outer_size()?;
+    let target = prompt_position(
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width,
+            area.size.height,
+        ),
+        (size.width, size.height),
+        monitor.scale_factor(),
+        bottom_right,
+    );
+    #[cfg(target_os = "macos")]
+    let target = target.to_logical::<f64>(monitor.scale_factor());
+    window.set_position(target)
+}
+
 fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
     let manager = app.state::<UpdaterManager>();
+    let forced = manager.forced_pending();
+    if forced {
+        // 强制更新期间把桌宠主窗收起来，避免更新窗口后面还能继续用旧版。
+        desktop::hide_pet_for_forced_update(app);
+    }
     let _opening = manager.window_lock.lock().unwrap();
     if let Some(window) = app.get_webview_window("update") {
+        window.set_always_on_top(forced)?;
         window.unminimize()?;
+        let _ = place_update_window(&window, !forced);
         window.show()?;
         return window.set_focus();
     }
@@ -177,7 +319,10 @@ fn show_update_window(app: &AppHandle) -> tauri::Result<()> {
         .iter()
         .find(|window| window.label == "update")
         .expect("desktop update window is configured");
-    let window = WebviewWindowBuilder::from_config(app, config)?.build()?;
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .always_on_top(forced)
+        .build()?;
+    let _ = place_update_window(&window, !forced);
     window.show()?;
     window.set_focus()
 }
@@ -188,13 +333,38 @@ fn close_update_window(app: &AppHandle) {
     }
 }
 
+async fn present_update(app: &AppHandle, source: UpdateSource, update: Update, forced: bool) {
+    let prompt = UpdatePromptState {
+        current_version: update.current_version.clone(),
+        version: update.version.clone(),
+        notes: update.body.clone().unwrap_or_default(),
+        allow_ignore_version: !forced,
+        forced,
+        phase: UpdatePhase::Available,
+        downloaded: 0,
+        total: None,
+        error: None,
+    };
+    {
+        let manager = app.state::<UpdaterManager>();
+        let mut pending = manager.pending.lock().unwrap();
+        *pending = Some(PendingUpdate {
+            update,
+            source,
+            prompt: prompt.clone(),
+        });
+    }
+    emit_update_state(app, &prompt);
+    let handle = app.clone();
+    let _ = async_runtime::spawn_blocking(move || show_update_window(&handle)).await;
+}
+
 pub fn schedule_startup_check(app: &AppHandle) {
     let Some(desktop) = app.try_state::<Desktop>() else {
         return;
     };
-    if desktop.update_mode() != UpdateMode::Auto {
-        return;
-    }
+    // 强制更新对自动 / 手动两种更新模式都生效：手动模式只跳过普通提示，不跳过强制检查。
+    let _ = desktop;
 
     let app = app.clone();
     async_runtime::spawn(async move {
@@ -202,9 +372,6 @@ pub fn schedule_startup_check(app: &AppHandle) {
         let Some(desktop) = app.try_state::<Desktop>() else {
             return;
         };
-        if desktop.update_mode() != UpdateMode::Auto {
-            return;
-        }
         let manager = app.state::<UpdaterManager>();
         let Ok(_guard) = manager.check_lock.try_lock() else {
             return;
@@ -216,32 +383,18 @@ pub fn schedule_startup_check(app: &AppHandle) {
             return;
         };
 
-        let ignored = desktop.ignored_update_version();
-        if should_skip_auto_update(&update.version, ignored.as_deref()) {
-            return;
+        let forced = requires_forced_update(&update.current_version, &update.raw_json);
+        if !forced {
+            if desktop.update_mode() != UpdateMode::Auto {
+                return;
+            }
+            let ignored = desktop.ignored_update_version();
+            if should_skip_auto_update(&update.version, ignored.as_deref()) {
+                return;
+            }
         }
 
-        let prompt = UpdatePromptState {
-            current_version: update.current_version.clone(),
-            version: update.version.clone(),
-            notes: update.body.clone().unwrap_or_default(),
-            allow_ignore_version: true,
-            phase: UpdatePhase::Available,
-            downloaded: 0,
-            total: None,
-            error: None,
-        };
-        {
-            let mut pending = manager.pending.lock().unwrap();
-            *pending = Some(PendingUpdate {
-                update,
-                source,
-                prompt: prompt.clone(),
-            });
-        }
-        emit_update_state(&app, &prompt);
-        let handle = app.clone();
-        let _ = async_runtime::spawn_blocking(move || show_update_window(&handle)).await;
+        present_update(&app, source, update, forced).await;
     });
 }
 
@@ -266,11 +419,13 @@ pub async fn check_for_updates(app: AppHandle) -> ManualCheckResult {
     match check_with_fallback(&app).await {
         Ok(Some((source, update))) => {
             let version = update.version.clone();
+            let forced = requires_forced_update(&update.current_version, &update.raw_json);
             let prompt = UpdatePromptState {
                 current_version: update.current_version.clone(),
                 version: version.clone(),
                 notes: update.body.clone().unwrap_or_default(),
                 allow_ignore_version: false,
+                forced,
                 phase: UpdatePhase::Available,
                 downloaded: 0,
                 total: None,
@@ -310,6 +465,9 @@ pub fn dismiss_update(app: AppHandle, manager: State<'_, UpdaterManager>) -> Res
     if manager.is_busy() {
         return Err("正在安装更新，请稍候".into());
     }
+    if manager.forced_pending() {
+        return Err("当前版本需要更新后才能继续使用".into());
+    }
     *manager.pending.lock().unwrap() = None;
     close_update_window(&app);
     Ok(())
@@ -323,6 +481,9 @@ pub fn ignore_current_update_version(
 ) -> Result<(), String> {
     if manager.is_busy() {
         return Err("正在安装更新，请稍候".into());
+    }
+    if manager.forced_pending() {
+        return Err("当前版本需要更新后才能继续使用".into());
     }
     let version = {
         let pending = manager.pending.lock().unwrap();
@@ -428,11 +589,13 @@ async fn download_with_fallback(
 ) -> Result<(Update, Vec<u8>), String> {
     match download_update_bytes(app, &update).await {
         Ok(bytes) => Ok((update, bytes)),
-        Err(primary_error) if source == UpdateSource::GitCode => {
-            eprintln!("GitCode download failed ({primary_error}); falling back to GitHub");
+        Err(primary_error) if source == UpdateSource::Relay => {
+            eprintln!("Relay download failed ({primary_error}); falling back to GitHub");
             update_prompt_phase(app, UpdatePhase::Downloading, Some(0), Some(None), None);
             let Some(github_update) =
-                check_single_source(app, UpdateSource::GitHub, GITHUB_MANIFEST_URL).await?
+                check_single_source(app, UpdateSource::GitHub, GITHUB_MANIFEST_URL)
+                    .await
+                    .map_err(|error| error.message().to_string())?
             else {
                 return Err("GitHub fallback returned no update".into());
             };
@@ -524,22 +687,58 @@ pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
     }
 }
 
-pub fn is_busy(app: &AppHandle) -> bool {
+/// 更新窗口是否不允许被关掉：正在下载/安装，或当前是强制更新。
+pub fn blocks_close(app: &AppHandle) -> bool {
     app.try_state::<UpdaterManager>()
-        .is_some_and(|manager| manager.is_busy())
+        .is_some_and(|manager| manager.is_busy() || manager.forced_pending())
+}
+
+/// 强制更新待完成时把焦点拉回更新窗口并返回 true；用于拦截「重新显示桌宠」。
+pub fn focus_forced_update_window(app: &AppHandle) -> bool {
+    let Some(manager) = app.try_state::<UpdaterManager>() else {
+        return false;
+    };
+    if !manager.forced_pending() {
+        return false;
+    }
+    let handle = app.clone();
+    let _ = async_runtime::spawn_blocking(move || {
+        let _ = show_update_window(&handle);
+    });
+    true
+}
+
+/// 强制更新窗口里的「退出应用」。
+#[tauri::command]
+pub fn quit_app(app: AppHandle) {
+    let _ = desktop::run_menu_action(&app, desktop::MenuAction::Quit);
 }
 
 pub fn on_update_window_destroyed(app: &AppHandle) {
     if let Some(manager) = app.try_state::<UpdaterManager>() {
-        if !manager.is_busy() {
-            *manager.pending.lock().unwrap() = None;
+        if manager.is_busy() || manager.forced_pending() {
+            return;
         }
+        *manager.pending.lock().unwrap() = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn places_update_prompt_bottom_right_or_center() {
+        let area = (0, 0, 1440, 900);
+        let size = (440, 380);
+        assert_eq!(prompt_position(area, size, 1.0, true), PhysicalPosition::new(984, 504));
+        assert_eq!(prompt_position(area, size, 2.0, true), PhysicalPosition::new(968, 488));
+        assert_eq!(prompt_position(area, size, 1.0, false), PhysicalPosition::new(500, 260));
+        // 副屏原点不在 (0,0) 也一样按工作区偏移；窗口比工作区大时不出现负坐标。
+        assert_eq!(prompt_position((1920, 30, 1440, 900), size, 1.0, true), PhysicalPosition::new(2904, 534));
+        assert_eq!(prompt_position(area, (2000, 1200), 1.0, true), PhysicalPosition::new(0, 0));
+    }
 
     #[test]
     fn normalizes_version_prefix() {
@@ -555,5 +754,45 @@ mod tests {
         assert!(should_skip_auto_update("0.2.0", Some("v0.2.0")));
         assert!(!should_skip_auto_update("0.2.1", Some("0.2.0")));
         assert!(!should_skip_auto_update("0.2.0", None));
+    }
+
+    #[test]
+    fn parses_semver_core() {
+        assert_eq!(parse_semver_core("0.3.0"), Some((0, 3, 0)));
+        assert_eq!(parse_semver_core("v1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_semver_core("1.2.3-beta.1+build.5"), Some((1, 2, 3)));
+        assert_eq!(parse_semver_core("0.3"), None);
+        assert_eq!(parse_semver_core("0.3.0.1"), None);
+        assert_eq!(parse_semver_core("abc"), None);
+    }
+
+    #[test]
+    fn forces_update_only_below_min_supported_version() {
+        let manifest = json!({ "version": "0.4.0", "minSupportedVersion": "0.4.0" });
+        assert!(requires_forced_update("0.3.0", &manifest));
+        assert!(requires_forced_update("0.3.9", &manifest));
+        assert!(!requires_forced_update("0.4.0", &manifest));
+        assert!(!requires_forced_update("0.4.1", &manifest));
+        assert!(!requires_forced_update("1.0.0", &manifest));
+    }
+
+    #[test]
+    fn missing_or_invalid_min_supported_never_forces() {
+        assert!(!requires_forced_update("0.3.0", &json!({ "version": "0.4.0" })));
+        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": null })));
+        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": "0.4" })));
+        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": 4 })));
+    }
+
+    #[test]
+    fn missing_manifest_is_distinct_from_check_failure() {
+        assert_eq!(
+            classify_check_error(UpdateSource::GitHub, tauri_plugin_updater::Error::ReleaseNotFound),
+            CheckFailure::NoManifest("GitHub update check returned no manifest".into())
+        );
+        assert!(matches!(
+            classify_check_error(UpdateSource::Relay, tauri_plugin_updater::Error::EmptyEndpoints),
+            CheckFailure::Failed(_)
+        ));
     }
 }

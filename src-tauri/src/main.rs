@@ -108,6 +108,7 @@ fn main() {
             updater::install_pending_update,
             updater::dismiss_update,
             updater::ignore_current_update_version,
+            updater::quit_app,
             #[cfg(target_os = "linux")]
             linux_presentation::present_pet_frame,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -172,7 +173,7 @@ fn main() {
             if window.label() == "update" {
                 match event {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
-                        if updater::is_busy(window.app_handle()) {
+                        if updater::blocks_close(window.app_handle()) {
                             api.prevent_close();
                         }
                     }
