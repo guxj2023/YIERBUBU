@@ -371,16 +371,34 @@ async function checkRoomInput({ cdp, evalJson }) {
   const commands = () => evalJson(`
     return window.__menuMock.roomInvokes.map(i => i.cmd).filter(cmd => cmd !== 'save_companion_draft').join(',');
   `);
+  const drafts = () => evalJson(`
+    return window.__menuMock.roomInvokes.filter(i => i.cmd === 'save_companion_draft').map(i => i.args);
+  `);
+  const compose = async (text, confirmed) => {
+    const before = await drafts();
+    await evalJson('document.activeElement.select()');
+    await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    await key('Enter', 'Enter', 13);
+    if ((await drafts()).length !== before.length) throw new Error('Saved unconfirmed IME text');
+    await cdp.send('Input.insertText', { text: confirmed });
+    const writes = await drafts();
+    if (writes.length !== before.length + 1) throw new Error('Expected one confirmed draft: ' + JSON.stringify(writes));
+    return writes.at(-1);
+  };
   await click('room-code');
-  await evalJson('document.activeElement.select()');
-  await cdp.send('Input.insertText', { text: 'test' });
+  if ((await compose('test', 'test')).room !== 'test') throw new Error('Lost room code');
+  await evalJson(`
+    const field = document.activeElement;
+    field.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    field.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  `);
+  if ((await drafts()).length !== 1) throw new Error('Duplicate draft on final input or IME cancellation');
   await key('Enter', 'Enter', 13);
   await key('Tab', 'Tab', 9);
   if (await evalJson('return document.activeElement.id') !== 'room-nick') throw new Error('Tab left room inputs');
-  await evalJson('document.activeElement.select()');
-  await cdp.send('Input.imeSetComposition', { text: '布布', selectionStart: 2, selectionEnd: 2 });
-  await key('Enter', 'Enter', 13);
-  await cdp.send('Input.insertText', { text: '布布' });
+  if ((await compose('bubu', '布布')).nickname !== '布布') throw new Error('Lost nickname');
   await key('Tab', 'Tab', 9, 8); // Shift+Tab
   if (await evalJson('return document.activeElement.id') !== 'room-code') throw new Error('Shift+Tab left room inputs');
   const tryKeys = async id => {
