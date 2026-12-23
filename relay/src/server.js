@@ -28,6 +28,7 @@ const {
 } = require('./auth');
 const { buildDownloadFiles } = require('./download');
 const { resolvePublicFile } = require('./static');
+const { createRankings } = require('./rankings');
 const { MAX_NOTE, createNoteStore } = require('./notes');
 const { version: packageVersion } = require('../package.json');
 
@@ -105,9 +106,12 @@ const UPDATER_DIR = path.resolve(process.env.UPDATER_DIR || path.join(__dirname,
 const UPDATER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const UPDATER_GITHUB_REPO = process.env.UPDATER_GITHUB_REPO || 'guxj2023/YIERBUBU';
 const releaseProbe = createReleaseProbe({ repo: UPDATER_GITHUB_REPO });
-const ADMIN_ROUTES = new Set(['/status', '/notes', '/push-update', '/release']);
+const ADMIN_ROUTES = new Set(['/status', '/rankings', '/notes', '/push-update', '/release']);
 // 重启时从本地 JSON 文件恢复备注，跨部署保留取决于数据目录是否持久化。
 const notes = createNoteStore();
+const rankings = createRankings();
+process.once('exit', rankings.flush);
+for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
 // 下载页的安装包存在性探测（HEAD 回源 GitHub），按版本缓存 60 秒。
 const ASSET_PROBE_TTL_MS = 60_000;
 const assetProbe = { version: '', at: 0, available: {} };
@@ -397,6 +401,22 @@ const server = http.createServer((req, res) => {
     res.end('method not allowed');
     return;
   }
+  if (url === '/rankings') {
+    if (req.method !== 'GET') {
+      sendJson(res, 405, { ok: false, error: '仅支持 GET' });
+      return;
+    }
+    const query = new URL(req.url, 'http://relay.local').searchParams;
+    const board = rankings.board(query.get('metric') ?? undefined, query.get('date') ?? undefined);
+    if (!board) {
+      sendJson(res, 400, { ok: false, error: '请检查日期和排名项目' });
+      return;
+    }
+    const labels = notes.all();
+    for (const row of board.rows) row.note = Object.hasOwn(labels, row.id) ? labels[row.id].note : '';
+    sendJson(res, 200, { ok: true, ...board });
+    return;
+  }
   if (url === '/status') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
     res.end(JSON.stringify(snapshot(startedAt, version, notes.all())));
@@ -528,6 +548,7 @@ wss.on('connection', (socket, req) => {
   socket.clientRegion = regionOf(socket.clientIp);
   attach(socket, {
     onChange: pushSnapshot,
+    onInputStats: rankings.record,
     onWatch: (s) => watchers.add(s),
     onFrames: (s) => frameWatchers.add(s),
     frameWatchers,

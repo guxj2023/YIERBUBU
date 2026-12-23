@@ -67,6 +67,7 @@ test('本地设置密码，只打包加盐校验值和运行文件，错误配�
   assert.notEqual(fs.readFileSync(file, 'utf8'), first);
   if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o077, 0);
   fs.writeFileSync(path.join(dir, 'notes.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'rankings.json'), '{}');
   const out = bundle(file);
   t.after(() => fs.rmSync(out, { recursive: true, force: true }));
   assert.deepEqual(fs.readdirSync(path.join(out, 'data')), ['admin-password.json']);
@@ -91,7 +92,7 @@ test('密码登录后 HTTP 与 watch 共用会话，退出后立即撤销，重�
   assert.equal((await get('/admin/setup')).status, 404);
   assert.equal((await get('/admin/session', { authorization: basic('wrong') })).status, 401);
   assert.equal((await get('/admin/session', { authorization: basic(password), origin: 'https://other.invalid' })).status, 403);
-  for (const route of ['/status', '/notes', '/release', '/push-update']) {
+  for (const route of ['/status', '/rankings', '/notes', '/release', '/push-update']) {
     assert.equal((await get(route, { 'x-relay-admin': encodeURIComponent(password) })).status, 401);
   }
   const response = await login();
@@ -102,6 +103,7 @@ test('密码登录后 HTTP 与 watch 共用会话，退出后立即撤销，重�
   const cookie = header.split(';')[0];
   assert.match(await (await get('/', { cookie })).text(), /data-auth="password"/);
   assert.equal((await get('/status', { cookie })).status, 200);
+  assert.equal((await get('/rankings', { cookie })).status, 200);
   assert.equal((await get('/notes', { cookie, origin: 'https://other.invalid' })).status, 401);
   assert.equal((await get('/push-update', { cookie })).status, 403);
   assert.equal((await get('/notes?id=test&note=abc', { cookie })).status, 403);
@@ -121,6 +123,7 @@ test('密码登录后 HTTP 与 watch 共用会话，退出后立即撤销，重�
   assert.match(logout.headers.get('set-cookie'), /Max-Age=0/);
   assert.equal((await closed)[0], 4401);
   assert.equal((await get('/notes', { cookie })).status, 401);
+  assert.equal((await get('/rankings', { cookie })).status, 401);
   const nextCookie = (await login()).headers.get('set-cookie').split(';')[0];
   assert.notEqual(nextCookie, cookie);
   const next = await restart();

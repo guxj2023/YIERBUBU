@@ -3,6 +3,7 @@
   "invalidIds": ["", "-bad", "_bad", "a b", "a.b", "中文", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
   "hello": {"t":"hello","room":"shared","id":"p","character":"old","keyboardLayout":"87"},
   "peer": {"t":"peer","id":"p","nickname":"对方","character":"old","keyboardLayout":"87"},
+  "inputStats": {"t":"inputStats","stats":{"date":"2026-12-23","keys":12345,"clicks":2396,"scrolls":1391,"mousePx":1304000.25}},
   "states": [
     {
       "input": {"t":"state","character":"new","selection":{"packId":"pack","memberId":"one"},"headphones":{"on":true,"color":"blue"},"music":true},

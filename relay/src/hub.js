@@ -178,7 +178,7 @@ function mirror(frameWatchers, member, frame) {
  *   onChange  —— 房间成员或操作流水变了，调用方据此推快照给状态页
  *   startedAt —— 服务启动时间，算 uptime 用
  */
-function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt, version, clientIp, clientRegion, admin }) {
+function attach(socket, { onChange, onWatch, onFrames, onInputStats, frameWatchers, startedAt, version, clientIp, clientRegion, admin }) {
   let member = null;
 
   function drop() {
@@ -262,6 +262,12 @@ function attach(socket, { onChange, onWatch, onFrames, frameWatchers, startedAt,
 
     if (!member) {
       handshake(frame);
+      return;
+    }
+
+    // 大厅和房间共用同一个日榜。汇总不进入房间广播、操作流水或镜像。
+    if (frame.t === 'inputStats') {
+      if (socket.readyState === socket.OPEN) onInputStats?.(member, frame.stats);
       return;
     }
 

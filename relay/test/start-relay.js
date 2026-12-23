@@ -14,6 +14,7 @@ async function startRelay(t, token, args = [], password) {
     ...process.env,
     RELAY_HOST: '127.0.0.1',
     PORT: '0',
+    RELAY_RANKINGS_FILE: path.join(dir, 'rankings.json'),
     RELAY_NOTES_FILE: path.join(dir, 'notes.json'),
     RELAY_ADMIN_PASSWORD_FILE: path.join(dir, 'admin-password.json'),
     UPDATER_DIR: path.join(dir, 'updater'),

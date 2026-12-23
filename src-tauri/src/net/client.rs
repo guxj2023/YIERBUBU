@@ -36,11 +36,25 @@ pub(super) fn start(app: AppHandle, sessions: watch::Receiver<Arc<Session>>) {
                     &app.package_info().version.to_string(),
                 )
             },
+            || input_stats(&app),
             |session, text| handle_incoming(&app, session, text),
             |session| session.clear_peers(&app),
         )
         .await;
     });
+}
+
+// 独立于 peerState，服务器不把这些汇总转给同房间的人。
+fn input_stats(app: &AppHandle) -> Vec<String> {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        crate::pet_input::stats::reports(app)
+            .into_iter()
+            .map(|stats| json!({ "t": "inputStats", "stats": stats }).to_string())
+            .collect()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    Vec::new()
 }
 
 /// 握手和首帧状态共用一次采样，避免两次读取设置时得到不同的身份。

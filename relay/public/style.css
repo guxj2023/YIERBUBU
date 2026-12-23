@@ -1487,3 +1487,88 @@ button.primary:disabled {
 .note-actions button { height: 28px; }
 .note-actions #note-clear { color: var(--text-3); }
 .note-actions #note-clear:hover:not(:disabled) { color: var(--danger); }
+
+/* 管理员键鼠日榜 */
+#rankings {
+  width: min(488px, calc(100% - 24px));
+  max-height: calc(100dvh - 32px);
+  padding: clamp(16px, 4vw, 24px);
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-pop);
+  font-variant-numeric: tabular-nums;
+}
+#rankings[open] { display: flex; flex-direction: column; }
+#rankings::backdrop { background: rgb(0 0 0 / 56%); }
+#rankings header, #rankings h2 { display: flex; align-items: center; gap: 8px; }
+#rankings h2 { margin: 0 auto 0 0; font-size: 17px; font-weight: 600; white-space: nowrap; }
+#rankings svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+}
+#rankings h2 svg { color: var(--accent); }
+#rank-close { width: 32px; height: 32px; padding: 0; }
+#rankings select { height: 32px; border-color: var(--line); background-color: var(--raised); }
+.rank-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  margin: 20px 0 8px;
+  padding: 4px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+.rank-metrics button { background: transparent; border: none; padding: 0 4px; height: 32px; font-size: 13px; }
+#rankings .rank-metrics [aria-pressed="true"] { background: var(--raised); color: var(--accent-hover); font-weight: 500; }
+#rankings ol { max-height: 50vh; min-height: 56px; overflow: auto; padding: 0; margin: 0; scrollbar-width: thin; }
+#rankings li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 14px 4px;
+  font-size: 14px;
+}
+#rankings li span:first-child {
+  grid-row: span 2;
+  text-align: center;
+  color: var(--text-3);
+  font: 500 13px/28px var(--mono);
+  border-radius: 50%;
+}
+#rankings li[data-rank="1"] span:first-child { background: #493620; color: #ffc372; }
+#rankings li[data-rank="2"] span:first-child { background: #32363b; color: #ced8e3; }
+#rankings li[data-rank="3"] span:first-child { background: #442e26; color: #f2b38f; }
+#rankings li span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#rankings li b { font-size: 16px; font-weight: 600; }
+#rankings li small { color: var(--text-2); font-size: 12px; font-weight: 400; }
+.rank-bar { grid-column: 2 / -1; background: var(--line); border-radius: 2px; }
+.rank-bar::before {
+  display: block;
+  content: '';
+  width: var(--share);
+  height: 4px;
+  background: var(--text-3);
+  border-radius: inherit;
+}
+[data-rank="1"] .rank-bar::before { background: var(--accent); }
+#rankings li[data-rank="1"] b { color: var(--accent-hover); }
+#rankings p { margin: 0; padding: 28px 0; text-align: center; color: var(--text-2); }
+#rankings p:empty, #rankings ol:empty { display: none; }
+#rankings footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+  color: var(--text-2);
+  font-size: 12px;
+}

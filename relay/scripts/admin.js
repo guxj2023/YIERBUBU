@@ -35,6 +35,7 @@ async function check() {
   step = '/health 状态和目标版本';
   assert(health.ok && health.version === expected);
   await get('/notes', { admin: false, status: 401 });
+  await get('/rankings', { admin: false, status: 401 });
   if (token) {
     headers.cookie = ADMIN_COOKIE + '=' + encodeURIComponent(token);
   } else {
@@ -61,13 +62,15 @@ async function check() {
       assert.equal(res.status, 204);
     }
   }
-  console.log('工作台、/notes、/status 和 watch 验收通过');
+  console.log('工作台、/notes、/rankings、/status 和 watch 验收通过');
 }
 
 async function checkWorkbench(url, headers, get, expected) {
   assert((await get('/')).includes('<title>桌宠中继工作台</title>'));
   const { ok, notes } = await get('/notes');
   assert(ok === true && notes && typeof notes === 'object' && !Array.isArray(notes));
+  const rankings = await get('/rankings');
+  assert(rankings.ok && Array.isArray(rankings.rows));
   assert.equal((await get('/status')).version, expected);
 
   step = 'WebSocket watch';
