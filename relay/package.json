@@ -1,0 +1,16 @@
+{
+  "name": "yierbubu-relay",
+  "version": "0.4.2",
+  "private": true,
+  "description": "YIERBUBU 陪伴模式的 WebSocket 中继：按房间转发帧，附状态页与虚拟用户测试入口",
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "ip2region": "^4.0.1",
+    "ws": "^8.23.1"
+  }
+}
