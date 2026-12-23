@@ -549,6 +549,7 @@ wss.on('connection', (socket, req) => {
   attach(socket, {
     onChange: pushSnapshot,
     onInputStats: rankings.record,
+    readNotes: notes.all,
     onWatch: (s) => watchers.add(s),
     onFrames: (s) => frameWatchers.add(s),
     frameWatchers,
