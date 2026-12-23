@@ -11,67 +11,102 @@
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [{
-      "label": "main",
-      "create": false,
-      "title": "YIERBUBU",
-      "width": 336,
-      "height": 280,
-      "resizable": false,
-      "transparent": true,
-      "decorations": false,
-      "shadow": false,
-      "alwaysOnTop": true,
-      "acceptFirstMouse": true
-    }, {
-      "label": "pet-menu",
-      "url": "pet-menu.html",
-      "title": "桌宠快捷菜单",
-      "create": false,
-      "visible": false,
-      "focus": false,
-      "acceptFirstMouse": true,
-      "width": 426,
-      "height": 234,
-      "transparent": true,
-      "decorations": false,
-      "resizable": false,
-      "shadow": false,
-      "alwaysOnTop": true,
-      "skipTaskbar": true
-    }, {
-      "label": "settings",
-      "title": "一二和布布 · 设置",
-      "url": "settings.html",
-      "create": false,
-      "visible": false,
-      "focus": false,
-      "skipTaskbar": true,
-      "width": 440,
-      "height": 710,
-      "minWidth": 340,
-      "minHeight": 320,
-      "center": true,
-      "maximizable": false
-    }, {
-      "label": "update",
-      "title": "一二和布布 · 发现新版本",
-      "url": "update.html",
-      "create": false,
-      "visible": false,
-      "width": 420,
-      "height": 340,
-      "resizable": false,
-      "center": false,
-      "maximizable": false,
-      "minimizable": false
-    }],
+    "windows": [
+      {
+        "label": "main",
+        "create": false,
+        "title": "YIERBUBU",
+        "width": 336,
+        "height": 280,
+        "resizable": false,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "acceptFirstMouse": true
+      },
+      {
+        "label": "peer",
+        "url": "index.html",
+        "title": "对方",
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "acceptFirstMouse": true,
+        "width": 336,
+        "height": 280,
+        "resizable": false,
+        "transparent": true,
+        "decorations": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      },
+      {
+        "label": "pet-menu",
+        "url": "pet-menu.html",
+        "title": "桌宠快捷菜单",
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "acceptFirstMouse": true,
+        "width": 426,
+        "height": 234,
+        "transparent": true,
+        "decorations": false,
+        "resizable": false,
+        "shadow": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true
+      },
+      {
+        "label": "settings",
+        "title": "一二和布布 · 设置",
+        "url": "settings.html",
+        "create": false,
+        "visible": false,
+        "focus": false,
+        "skipTaskbar": true,
+        "width": 440,
+        "height": 710,
+        "minWidth": 340,
+        "minHeight": 320,
+        "center": true,
+        "maximizable": false
+      },
+      {
+        "label": "update",
+        "title": "一二和布布 · 发现新版本",
+        "url": "update.html",
+        "create": false,
+        "visible": false,
+        "width": 420,
+        "height": 340,
+        "resizable": false,
+        "center": false,
+        "maximizable": false,
+        "minimizable": false
+      }
+    ],
     "security": {
-      "capabilities": [{
-        "identifier": "desktop-pet",
-        "windows": ["main", "pet-menu", "settings", "update"],
-        "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
-      }]
+      "capabilities": [
+        {
+          "identifier": "desktop-pet",
+          "windows": [
+            "main",
+            "pet-menu",
+            "settings",
+            "update",
+            "peer",
+            "peer-*"
+          ],
+          "permissions": [
+            "core:window:allow-start-dragging",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
     }
   },
   "plugins": {
@@ -87,6 +122,9 @@
     "active": true,
     "publisher": "YIERBUBU",
     "shortDescription": "一二和布布桌面宠物",
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
   }
 }
