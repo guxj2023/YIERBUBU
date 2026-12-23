@@ -2055,6 +2055,7 @@ async function runTests(port, baseUrl) {
         const { left, top, width, height } = roomAction.getBoundingClientRect();
         return {
           position: [left, top, width, height],
+          background: getComputedStyle(roomAction).backgroundColor,
           label: roomAction.textContent, disabled: roomAction.disabled, title: roomAction.title,
           single: roomPanel.querySelectorAll('button:not([role="switch"])').length === 1,
           noStatus: !document.querySelector('#room-note') && document.querySelector('#room-error').hidden,
@@ -2381,6 +2382,7 @@ async function runTests(port, baseUrl) {
       `Scale clamp mismatch: ${JSON.stringify({ a: menuChecks.scaleClampApply, s: menuChecks.scaleAfterClamp })}`);
     assert(menuChecks.opacityApply?.opacity === 30 && menuChecks.opacityAfterSlider?.number === '30' && menuChecks.opacityAfterSlider?.open,
       `Opacity slider apply mismatch: ${JSON.stringify({ a: menuChecks.opacityApply, s: menuChecks.opacityAfterSlider })}`);
+    assert(menuChecks.roomInit.background !== menuChecks.roomLeft.background, 'Join and leave need distinct colors');
     for (const [state, label, disabled] of [
       [menuChecks.roomInit, '退出房间', false],
       [menuChecks.roomEditedState, '退出房间', false],
@@ -2391,6 +2393,7 @@ async function runTests(port, baseUrl) {
       [menuChecks.roomLeft, '加入房间', false],
     ]) {
       assert(state.single && state.noStatus && state.label === label && state.disabled === disabled
+        && state.background === (label === '退出房间' ? menuChecks.roomInit : menuChecks.roomLeft).background
         && state.position[2] > 0 && JSON.stringify(state.position) === JSON.stringify(menuChecks.roomInit.position),
         'Unexpected room action or position: ' + JSON.stringify(state));
     }
