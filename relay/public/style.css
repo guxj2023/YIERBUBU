@@ -300,10 +300,14 @@ input { width: 120px; }
 /* 登录页沿用工作台颜色。短窗口允许滚动，打开软键盘后仍可提交。 */
 body.login-page {
   height: auto;
+  overflow: auto;
+}
+/* 只让登录卡片参与居中，避免浏览器向 body 追加节点后多出网格行。 */
+.login-page > main {
+  min-height: 100vh;
   min-height: 100dvh;
   display: grid;
   place-items: center;
-  overflow: auto;
   padding: 24px 16px;
 }
 .login-card {

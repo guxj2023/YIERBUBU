@@ -41,11 +41,14 @@ async function check() {
   } else {
     step = '工作台密码或网关登录请求';
     const password = await promptPassword('请输入 ' + url.host + ' 的工作台密码');
-    const authorization = 'Basic ' + Buffer.from('admin:' + password).toString('base64');
     url.pathname = '/admin/session';
     const res = await fetch(url, {
-      headers: { authorization }, redirect: 'error', signal: AbortSignal.timeout(5000),
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }), redirect: 'error', signal: AbortSignal.timeout(5000),
     });
+    if (res.status === 401 && (await res.json().catch(() => null))?.code === 'password_mismatch') {
+      step = '工作台密码是否与已部署的校验文件匹配';
+    } else if (res.status !== 204) step = '网关和中继登录接口（HTTP ' + res.status + '）';
     assert.equal(res.status, 204);
     const session = res.headers.getSetCookie().find(value => value.startsWith('relay_session='));
     assert(session);
