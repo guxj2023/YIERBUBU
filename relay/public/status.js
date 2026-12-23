@@ -1,4 +1,4 @@
-// 中继快照的数据源：顶栏计数 + 每 200ms 推一次的房间/成员快照。
+// 中继快照的数据源：顶栏计数 + 实时房间/成员快照。
 // 渲染归 tester.js —— 房间是容器，里面既有真实成员（只读卡片）也有虚拟用户
 // （带按钮的控制卡），两份 DOM 必须长在同一棵树上，所以只有它能画。
 
@@ -145,6 +145,7 @@ export function onIdleTextChange(callback) {
 /** 每次收到快照就回调一次，交给 tester.js 画房间树。 */
 let onSnapshotCb = null;
 let lastSnapshot = null;
+let lastUpdate = 0;
 export function onSnapshot(callback) {
   onSnapshotCb = callback;
   // 注册晚于第一次 render：补一发，否则房间树要等下一个快照才出现。
@@ -153,6 +154,7 @@ export function onSnapshot(callback) {
 
 export function render(data) {
   lastSnapshot = data;
+  lastUpdate = Date.now();
   // 只有文案表真的变了才通知：测试台收到通知会 innerHTML 重建动作按钮，
   // 无条件通知的话跨在重建上的点击不会触发 click。
   const idleTextKey = JSON.stringify(data.idleText ?? null);
@@ -170,6 +172,8 @@ export function render(data) {
 }
 
 async function tick() {
+  // 尚未返回的旧请求不能把 WebSocket 刚移走的成员重新放回原房间。
+  const before = lastSnapshot;
   try {
     const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
     if (res.status === 401) {
@@ -177,9 +181,10 @@ async function tick() {
       return;
     }
     if (!res.ok) throw new Error('HTTP ' + res.status);
-    render(await res.json());
+    const data = await res.json();
+    if (lastSnapshot === before) render(data);
   } catch {
-    setHint('error', '读取失败');
+    if (lastSnapshot === before) setHint('error', '读取失败');
   }
 }
 
@@ -213,5 +218,6 @@ function watch() {
 tick();
 watch();
 void fetchRelease();
-setInterval(() => { if (!live) tick(); }, 3000);
+// 统一在这里补拉快照，实时消息足够新时跳过轮询。
+setInterval(() => { if (!live || Date.now() - lastUpdate >= 3000) tick(); }, 3000);
 setInterval(() => void fetchRelease(), 60000);

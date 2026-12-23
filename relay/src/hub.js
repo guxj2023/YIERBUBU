@@ -178,7 +178,7 @@ function mirror(frameWatchers, member, frame) {
  *   onChange  —— 房间成员或操作流水变了，调用方据此推快照给状态页
  *   startedAt —— 服务启动时间，算 uptime 用
  */
-function attach(socket, { onChange, onWatch, onFrames, onInputStats, frameWatchers, startedAt, version, clientIp, clientRegion, admin }) {
+function attach(socket, { onChange, onWatch, onFrames, onInputStats, readNotes, frameWatchers, startedAt, version, clientIp, clientRegion, admin }) {
   let member = null;
 
   function drop() {
@@ -256,7 +256,7 @@ function attach(socket, { onChange, onWatch, onFrames, onInputStats, frameWatche
       }
       if (frame.frames) onFrames?.(socket);
       else onWatch?.(socket);
-      socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt, version) }));
+      socket.send(JSON.stringify({ t: 'snapshot', data: roomSnapshot(startedAt, version, readNotes?.()) }));
       return;
     }
 

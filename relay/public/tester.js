@@ -28,30 +28,9 @@ const GESTURES = [
   ['揉他的头', 'rub', 'peer'], ['捏他的脸', 'pinch', 'peer'],
 ];
 
-// 每个房间里那个真人（不是虚拟用户）。摸对方要指名投给他，否则会广播给所有人。
-// 多个房间各查各的 —— 房间 A 的虚拟用户不该去摸房间 B 的人。
-const humans = new Map(); // roomName -> memberId | null
-
-async function refreshHumans() {
-  const names = [...rooms.keys()];
-  if (!names.length) return;
-  try {
-    const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
-    const data = await res.json();
-    syncRooms(data);
-    for (const name of names) {
-      const room = (data.detail || []).find((item) => item.room === name);
-      const human = (room?.members || []).find((member) => member.id && !member.id.startsWith('bot-') && !member.id.startsWith('mirror-'));
-      humans.set(name, human?.id ?? null);
-    }
-  } catch {
-    // 拉不到就先当没人
-  }
-}
-
-/** 一段手势。摸对方时带上 to，没找到人就退回广播。 */
+// 从当前快照中找本房间的真人。没有指定目标时沿用广播手势。
 function gestureFrames(kind, target, room) {
-  const to = target === 'peer' ? humans.get(room) ?? undefined : undefined;
+  const to = target === 'peer' ? room?.people.keys().next().value : undefined;
   return [
     { t: 'touch', target, kind, x: 0, y: 0, on: true, to },
     { t: 'touch', target, kind, x: 16, y: 2, on: true, to },
@@ -171,7 +150,9 @@ function loadRoomNames() {
 }
 function saveRoomNames() {
   try {
-    localStorage.setItem(ROOM_STORE, JSON.stringify([...rooms.keys()]));
+    // 自动发现的房间跟随中继，刷新页面后也不能变成手动保留的房间。
+    const names = [...rooms.values()].filter(room => !room.auto).map(room => room.name);
+    localStorage.setItem(ROOM_STORE, JSON.stringify(names));
   } catch {
     // 存不了就算了，只是刷新后要重选
   }
@@ -224,7 +205,10 @@ function paintRoomCount(room) {
 /** 房间和「在线 · 未加入」都没有时，放回引导。 */
 function restoreEmpty() {
   // 大厅块也算内容：只有在线用户、还没人开房间时，不该显示「还没有房间」。
-  if (rooms.size === 0 && !lobbyView) {
+  const empty = T.rooms.querySelector(':scope > .empty');
+  if (rooms.size || lobbyView) {
+    empty?.remove();
+  } else if (!empty) {
     T.rooms.innerHTML = document.getElementById('tpl-empty')?.innerHTML ?? '';
     document.getElementById('t-empty-add')?.addEventListener('click', (event) => {
       // 不 stopPropagation 的话，document 上的关闭逻辑会立刻把它关掉。
@@ -241,8 +225,6 @@ function restoreEmpty() {
 function createRoom(name, { auto = false } = {}) {
   const existing = rooms.get(name);
   if (existing) return existing;
-  // 建第一个房间时把引导拿走，否则它会一直挂在那儿，房间排在它后面。
-  T.rooms.querySelector('.empty')?.remove();
   const tpl = document.getElementById('tpl-room');
   const el = tpl.content.firstElementChild.cloneNode(true);
   el.querySelector('.room-block-name').textContent = name;
@@ -269,8 +251,7 @@ function createRoom(name, { auto = false } = {}) {
   });
   paintRoomCount(room);
   restoreEmpty();
-  saveRoomNames();
-  void refreshHumans();
+  if (!auto) saveRoomNames();
   return room;
 }
 
@@ -287,14 +268,13 @@ function removeRoom(name, { hide = false } = {}) {
   }
   room.el.remove();
   rooms.delete(name);
-  humans.delete(name);
   room.people.clear();
   // 中继上还开着的房间：别让下一次快照又把它建回来
-  if (hide || room.auto) {
+  if (hide) {
     hiddenRooms.add(name);
     saveHidden();
   }
-  saveRoomNames();
+  if (!room.auto) saveRoomNames();
   refreshGlobal();
   restoreEmpty();
 }
@@ -330,7 +310,6 @@ function createBot(room) {
     refreshGlobal();
     paintRoomCount(room);
   };
-  peer.onConnected = () => void refreshHumans();
   peer.onRemove = () => {
     runner.stopAll();
     bots.delete(id);
@@ -354,10 +333,8 @@ function createBot(room) {
   peer.el.querySelectorAll('[data-gesture]').forEach((b) => {
     b.addEventListener('click', () => {
       runner.interrupt();
-      void refreshHumans().then(() => {
-        const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget, room.name);
-        frames.forEach((frame, index) => setTimeout(() => botSend(frame), index * GESTURE_INTERVAL_MS));
-      });
+      const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget, room);
+      frames.forEach((frame, index) => setTimeout(() => botSend(frame), index * GESTURE_INTERVAL_MS));
     });
   });
 }
@@ -384,6 +361,10 @@ function focusRoom(name) {
   saveHidden();
   const existing = rooms.get(name);
   if (existing) {
+    if (existing.auto) {
+      existing.auto = false;
+      saveRoomNames();
+    }
     existing.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     existing.el.classList.remove('room-block-flash');
     void existing.el.offsetWidth; // 重启动画
@@ -447,9 +428,9 @@ function isVirtualId(id) {
   return id.startsWith('bot-') || id.startsWith('mirror-');
 }
 
-function syncPeople(view, room, data) {
+function syncPeople(view, members, data) {
   const seen = new Set();
-  for (const member of room.members || []) {
+  for (const member of members) {
     if (!member.id || isVirtualId(member.id)) continue;
     seen.add(member.id);
     let card = view.people.get(member.id);
@@ -521,20 +502,21 @@ let lastSnapshotData = null;
 
 function syncRooms(data) {
   lastSnapshotData = data;
-  const alive = new Set();
+  const active = new Map();
   for (const room of data.detail || []) {
-    alive.add(room.room);
-    const view = ensureRoom(room.room);
-    if (!view) continue;
-    syncPeople(view, room, data);
-    paintRoomCount(view);
+    active.set(room.room, room.members || []);
+    ensureRoom(room.room);
   }
   syncLobby(data);
-  // 中继上已经没有、也没留虚拟用户的自动房间：收起来
-  for (const [name, view] of [...rooms]) {
-    if (alive.has(name) || !view.auto) continue;
-    if (view.bots.size || view.people.size) continue;
-    removeRoom(name);
+  // 最后一人离开后，整间房会从快照消失。手动房间和有测试员的房间
+  // 保留容器，但真实成员必须按空列表更新。自动收起不等于手动隐藏。
+  for (const [name, view] of rooms) {
+    if (!active.has(name) && view.auto && !view.bots.size) {
+      removeRoom(name);
+      continue;
+    }
+    syncPeople(view, active.get(name) || [], data);
+    paintRoomCount(view);
   }
   restoreEmpty();
 }
@@ -693,16 +675,12 @@ function start() {
   });
 
   // 房间树由快照驱动：中继上出现的房间自动认领，成员卡片就地更新。
-  onSnapshot((data) => syncRooms(data));
+  onSnapshot(syncRooms);
 
   onIdleTextChange((idleText) => {
     setAnimsFromIdleText(idleText);
     repaintAnimGroups();
   });
-
-  // 房间里的人会变（谁来谁走），隔几秒对一次；不然点「揉他的头」时还没有 id。
-  void refreshHumans();
-  setInterval(() => void refreshHumans(), 4000);
 }
 
 bindNoteEditor();

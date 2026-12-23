@@ -50,13 +50,16 @@ test('已配置时，管理员可通过 Cookie 打开工作台、读取状态和
   const headers = { cookie: 'relay_admin=' + token };
   const home = await fetch(base + '/', { headers });
   assert.match(await home.text(), /<title>桌宠中继工作台<\/title>/);
+  assert.equal((await fetch(base + '/notes?id=alice&note=test', { headers })).status, 200);
   const status = await fetch(base + '/status', { headers });
   assert.equal(status.status, 200);
   const socket = await open(t, base, headers);
   socket.send(JSON.stringify({ t: 'watch' }));
   const frame = await nextFrame(socket);
   assert.equal(frame.t, 'snapshot');
-  assert.equal(frame.data.version, (await status.json()).version);
+  const data = await status.json();
+  assert.equal(frame.data.version, data.version);
+  assert.deepEqual(frame.data.notes, data.notes);
 });
 
 test('关闭管理时，未带令牌的旧客户端仍可进房、离开和重新连接', async (t) => {
