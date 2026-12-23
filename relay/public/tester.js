@@ -193,7 +193,7 @@ function createRoom(name) {
   const tpl = document.getElementById('tpl-room');
   const el = tpl.content.firstElementChild.cloneNode(true);
   el.querySelector('.room-block-name').textContent = name;
-  T.rooms.appendChild(el);
+  T.rooms.insertBefore(el, lobbyView?.el ?? null);
   const room = {
     name,
     el,
@@ -385,7 +385,7 @@ function syncLobby(data) {
     el.classList.add('room-block-lobby');
     el.querySelector('.room-block-name').textContent = '在线 · 未加入房间';
     el.querySelector('.room-block-actions').remove();
-    T.rooms.insertBefore(el, T.rooms.firstChild);
+    T.rooms.appendChild(el);
     lobbyView = { el, listEl: el.querySelector('.room-block-people'), people: new Map() };
     const botsEl = el.querySelector('.room-block-bots');
     botsEl.remove();

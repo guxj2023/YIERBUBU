@@ -274,7 +274,7 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   await expectRooms([['乙', 1]]);
   await evaluate('document.querySelector("[data-add=bot]").click()');
   await join('');
-  await expectRooms([[lobby, 1], ['乙', 0]]);
+  await expectRooms([['乙', 0], [lobby, 1]]);
   assert.equal(await evaluate('document.querySelectorAll(".room-block-bots .bot").length'), 1);
   await evaluate('document.querySelector(".bot .remove").click()');
   await expectRooms([[lobby, 1]]);
@@ -294,7 +294,7 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   assert(await evaluate('!document.getElementById("add-pop").hidden && document.activeElement === field'));
   await expectRooms([[lobby, 1]]);
   await evaluate('document.getElementById("room-new-ok").click()');
-  await expectRooms([[lobby, 1], ['手动', 0]]);
+  await expectRooms([['手动', 0], [lobby, 1]]);
   await join('手动');
   await expectRooms([['手动', 1]]);
   const last = await join('');
@@ -305,7 +305,7 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   await expectRooms([['手动', 1]]);
   await evaluate('document.querySelector("[data-add=mirror]").click()');
   await join('');
-  await expectRooms([[lobby, 1], ['手动', 0]]);
+  await expectRooms([['手动', 0], [lobby, 1]]);
   await evaluate('document.querySelector(".mirror .remove").click()');
   await expectRooms([[lobby, 1]]);
   const remote = await joinClient(t, base, '远端测试', 'bot-remote');
@@ -319,7 +319,7 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   const other = await joinClient(t, base, '重进', 'second');
   await expectRooms([['重进', 2]]);
   await join('');
-  await expectRooms([[lobby, 1], ['重进', 1]]);
+  await expectRooms([['重进', 1], [lobby, 1]]);
   await evaluate('document.querySelector(".room-remove").click()');
   await expectRooms([[lobby, 1]]);
   await evaluate('document.getElementById("t-add").click(); field.value = "新房间"');
@@ -330,4 +330,61 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   await evaluate('document.getElementById("t-add").click()');
   await join('重进');
   await expectRooms([['重进', 1]]);
+});
+
+test('房间等宽换行，成员和虚拟用户纵排，未入房成员始终排在最后', { timeout: 30000 }, async t => {
+  const browser = await openBrowser(t);
+  if (!browser) return;
+  const { send, evaluate, waitFor } = browser;
+  const token = 'only-for-test';
+  const { base } = await startRelay(t, token);
+  const resize = width => send('Emulation.setDeviceMetricsOverride', {
+    width, height: 900, deviceScaleFactor: 1, mobile: false,
+  });
+  const boxes = selector => evaluate(`Array.from(document.querySelectorAll('${selector}'), el => {
+    const { x, y, width, bottom } = el.getBoundingClientRect();
+    return { x, y, width, bottom };
+  })`);
+  await resize(1440);
+  await joinClient(t, base, '甲', 'first');
+  await send('Page.navigate', { url: base + '/?admin=' + token });
+  await waitFor('!!document.querySelector(".room-block-people .member")');
+  const [single] = await boxes('.room-block');
+  assert.equal(single.width, 380);
+  await joinClient(t, base, '', 'waiting');
+  await waitFor('!!document.querySelector(".room-block-lobby")');
+  await joinClient(t, base, 'long-room-name-0123456789', 'second');
+  await joinClient(t, base, '丙', 'third');
+  await waitFor('document.querySelectorAll(".room-block").length === 4');
+  const before = await boxes('.room-block');
+  assert.equal(new Set(before.slice(0, 3).map(r => r.x)).size, 3);
+  assert(before.slice(0, 3).every(r => r.y === single.y && r.width === single.width));
+  assert(before[3].y >= before[0].bottom && before[3].x === single.x);
+  assert(await evaluate('document.querySelector("#t-rooms").lastElementChild.matches(".room-block-lobby")'));
+
+  await joinClient(t, base, '甲', 'more');
+  await waitFor('document.querySelectorAll(".room-block:first-child .member").length === 2');
+  await evaluate('document.querySelector("[data-add=bot]").click(); document.querySelector("[data-add=mirror]").click()');
+  await waitFor('document.querySelectorAll(".room-block:first-child .bot").length === 2');
+  const after = await boxes('.room-block');
+  assert.deepEqual(after.slice(1, 3), before.slice(1, 3));
+  const cards = await boxes('.room-block:first-child :is(.member, .bot)');
+  assert.equal(cards.length, 4);
+  assert(cards.every((card, i) => card.x === cards[0].x && card.width === cards[0].width &&
+    (!i || card.y >= cards[i - 1].bottom)));
+
+  await resize(900);
+  const medium = await boxes('.room-block');
+  assert(medium[0].y === medium[1].y && medium[2].y >= medium[0].bottom);
+  for (const width of [430, 320]) {
+    await resize(width);
+    const rooms = await boxes('.room-block');
+    const available = await evaluate(`(() => {
+      const grid = document.getElementById('t-rooms');
+      const style = getComputedStyle(grid);
+      return grid.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    })()`);
+    assert(rooms.every((r, i) => r.width === available && (!i || r.y >= rooms[i - 1].bottom)));
+    assert(await evaluate('Array.from(document.querySelectorAll("#t-rooms, .room-block, .room-block-head, .bot")).every(el => el.scrollWidth <= el.clientWidth)'));
+  }
 });
