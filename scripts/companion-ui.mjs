@@ -275,7 +275,73 @@ function installPeerMock(restore = false) {
   };
 }
 
-export async function checkCompanionUI(withPage, port, baseUrl) {
+// Delay IPC writes while the actual menu processes an unrelated state refresh.
+async function checkRoomWrites() {
+  const mock = window.__menuMock;
+  const core = window.__TAURI__.core;
+  const invoke = core.invoke;
+  const code = document.querySelector('#room-code');
+  const nick = document.querySelector('#room-nick');
+  const auto = document.querySelector('#room-auto');
+  const join = document.querySelector('#room-join');
+  const note = document.querySelector('#room-note');
+  const settle = () => new Promise(resolve => requestAnimationFrame(resolve));
+  const input = (el, value) => {
+    el.value = value;
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let fail;
+  core.invoke = async (cmd, args) => {
+    if (cmd === fail) throw new Error('write failed');
+    if (cmd === 'save_companion_draft') await gate;
+    return invoke(cmd, args);
+  };
+  input(code, 'first');
+  await Promise.resolve();
+  input(code, 'before-toggle');
+  auto.click();
+  input(code, 'discard');
+  input(code, 'final');
+  input(nick, '新昵称');
+  join.click();
+  mock.state.room = { ...mock.state.room, autoJoin: true };
+  mock.emit('pet-menu-opened', null);
+  await settle();
+  if (!auto.disabled || !code.readOnly || !nick.readOnly || auto.getAttribute('aria-checked') !== 'false') {
+    throw new Error('An old menu refresh changed the pending join');
+  }
+  release();
+  await settle();
+  const writes = mock.roomInvokes.map(({ cmd, args }) => cmd === 'save_companion_draft' ? args.room : cmd);
+  const joined = mock.roomInvokes.at(-1)?.args;
+  if (writes.join(',') !== 'first,before-toggle,set_companion_auto_join,final,join_companion'
+    || joined.room !== 'final' || joined.nickname !== '新昵称' || joined.autoJoin !== false) {
+    throw new Error('Out-of-order room writes: ' + JSON.stringify(mock.roomInvokes));
+  }
+
+  fail = 'set_companion_auto_join';
+  auto.click();
+  await settle();
+  if (auto.getAttribute('aria-checked') !== 'false' || note.textContent !== 'write failed') {
+    throw new Error('Failed auto-join toggle was not rolled back');
+  }
+  fail = 'save_companion_draft';
+  input(code, 'retry');
+  await settle();
+  if (note.textContent !== 'write failed' || code.value !== 'retry') throw new Error('Draft lost after save failure');
+  fail = 'join_companion';
+  join.click();
+  await settle();
+  if (join.disabled || nick.readOnly || note.textContent !== 'write failed') throw new Error('Join stayed locked');
+  fail = undefined;
+  join.click();
+  await settle();
+  if (!join.hidden || mock.state.room.joinedRoom !== 'retry') throw new Error('Could not retry room join');
+}
+
+export async function checkCompanionUI(withPage, port, baseUrl, menuMockScript) {
   const init = '(' + installPeerMock.toString() + ')()';
   await withPage(port, 600, 550, init, async ({ goto, evalJson }) => {
     await goto(baseUrl + '/index.html?peer=1');
@@ -296,5 +362,9 @@ export async function checkCompanionUI(withPage, port, baseUrl) {
   await withPage(port, 600, 550, '(' + installPeerMock.toString() + ')(true)', async ({ goto, evalJson }) => {
     await goto(baseUrl + '/index.html?peer=1');
     await evalJson('return window.runRestoredPeerChecks()');
+  });
+  await withPage(port, 600, 420, menuMockScript, async ({ goto, evalJson }) => {
+    await goto(baseUrl + '/pet-menu.html');
+    await evalJson('return (' + checkRoomWrites.toString() + ')()');
   });
 }

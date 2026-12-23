@@ -25,33 +25,25 @@
                 <option value="auto">自动更新</option>
               </select>
             </label>
+            <div class="share-head">
+              <div class="share-copy-text">
+                <span class="share-title">推荐给朋友</span>
+                <small class="share-hint">复制下载链接发给朋友，对方打开就能安装</small>
+              </div>
+            </div>
+            <div class="share-actions">
+              <button type="button" id="share-app-action">复制下载链接</button>
+              <button type="button" id="open-download-page">打开下载页 ↗</button>
+            </div>
+            <div class="share-link-row">
+              <code id="share-link-url"></code>
+            </div>
           </section>
-          <section aria-labelledby="appearance-title">
-            <h2 id="appearance-title">外观</h2>
-            <fieldset class="choice-row">
-              <legend>内置角色</legend>
-              <div class="choices">
-                <label><input type="radio" name="character" value="一二"><span>一二</span></label>
-                <label><input type="radio" name="character" value="布布"><span>布布</span></label>
-              </div>
-            </fieldset>
-            <div class="range-row">
-              <div class="range-heading">
-                <label for="pet-scale">尺寸</label>
-                <output id="scale-value" for="pet-scale" aria-live="off">100%</output>
-              </div>
-              <input type="range" id="pet-scale" name="scale" min="25" max="150" step="1" value="100" aria-valuetext="100%">
-              <div class="range-limits" aria-hidden="true"><span>25%</span><span>150%</span></div>
-            </div>
-            <div class="range-row">
-              <div class="range-heading">
-                <label for="pet-opacity">透明度</label>
-                <output id="opacity-value" for="pet-opacity" aria-live="off">100%</output>
-              </div>
-              <input type="range" id="pet-opacity" name="opacity" min="10" max="100" step="1" value="100" aria-valuetext="100%">
-              <div class="range-limits" aria-hidden="true"><span>10%</span><span>100%</span></div>
-            </div>
-            <div id="appearance-accessories" hidden></div>
+          <!-- 内置角色的配饰（耳机、帽子）和尺寸/透明度都在桌宠右键菜单里改；
+               外置角色包自定义的配饰仍在这里配置，没有配饰时整块隐藏。 -->
+          <section id="appearance-section" aria-labelledby="appearance-title" hidden>
+            <h2 id="appearance-title">配饰</h2>
+            <div id="appearance-accessories"></div>
           </section>
           <section aria-labelledby="window-title">
             <h2 id="window-title">窗口</h2>
