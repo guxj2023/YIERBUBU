@@ -162,8 +162,12 @@ npm start            # 默认 3000，可用 PORT 改
 
 **设置密码**。在 Mac 上双击 [设置工作台密码.command](./设置工作台密码.command)，输入两次相同的密码（6 至 128 个字符，可用中文短句）。
 看到「工作台密码已保存在本机」后点「好」，访达会选中校验文件。长度不符合要求或两次输入不一致时，按窗口提示重新输入即可。
-也可以在 `relay/` 运行 `npm run password`。本机只保存带随机盐的 scrypt 校验值，文件为 `relay/data/admin-password.json`，
-已排除在 Git 之外。忘记密码时重新设置并发布。旧内置令牌仍在 Git 历史中，请清除旧书签的 `admin` / `token` 和旧 `relay_admin` Cookie。
+也可以在 `relay/` 运行 `npm run password`。忘记密码时重新设置并发布。旧内置令牌仍在 Git 历史中，请清除旧书签的 `admin` / `token` 和旧 `relay_admin` Cookie。
+
+**换机迁移**。`feat/companion` 跟踪 `relay/data/admin-password.json`。在新机器检出同一提交即可沿用原密码打包。
+该文件只包含版本、随机盐和 scrypt 校验值。公开仓库的读者可以离线猜测密码，轮换后旧记录仍留在 Git 历史中。
+独立部署请先设置自己的密码。切换到令牌模式时，请将 `RELAY_ADMIN_PASSWORD_FILE` 指向不存在的路径，以免同时加载两种配置。
+备注和日榜不随 Git 迁移，换机或重新部署前请单独备份 `notes.json` 和 `rankings.json`。
 
 **发布到 WorkBuddy**。在设置过密码的电脑上，从 `relay/` 运行 `npm run --silent bundle`。
 选用命令输出的临时目录作为发布根目录，安装命令用 `npm ci`，启动命令用 `npm start`。无需填写令牌。

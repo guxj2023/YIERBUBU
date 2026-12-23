@@ -5,6 +5,8 @@
 /src-tauri/gen/
 /relay/node_modules/
 /relay/updater/
-/relay/data/
+# 跨机器迁移工作台校验文件。备注、日榜和临时文件仅保留在部署环境。
+/relay/data/*
+!/relay/data/admin-password.json
 /dmg/
 /.workbuddy-ai/
