@@ -69,6 +69,7 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
     auto.setAttribute('aria-checked', String(autoJoin()));
     // 按钮只跟随当前会话。改草稿、连接中或重连都不切换操作。
     action.textContent = joined ? '退出房间' : '加入房间';
+    action.classList.toggle('is-joined', joined);
     action.disabled = !room || busy || (!joined && !code.value.trim());
     action.title = room?.joined ? `退出「${room.joinedRoom}」` : '';
     feedback.textContent = error;
