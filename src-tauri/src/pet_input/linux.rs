@@ -15,7 +15,7 @@ use tauri::{AppHandle, Manager};
 use x11_dl::{xinput2, xlib};
 
 use super::{MouseButton, PetAction};
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, InputMode};
 
 const EVENT_INTERVAL: Duration = Duration::from_millis(8);
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
@@ -167,11 +167,11 @@ impl XInputConnection {
         let mut mouse = (0.0, 0.0);
         let mut mouse_activity = false;
         let mut last_mouse = Instant::now();
-        let mut enabled = desktop.input_enabled();
+        let mut mode = desktop.input_mode();
         while !stop.load(Ordering::Relaxed) {
-            let next_enabled = desktop.input_enabled();
-            if next_enabled != enabled {
-                enabled = next_enabled;
+            let next_mode = desktop.input_mode();
+            if next_mode != mode {
+                mode = next_mode;
                 mouse = (0.0, 0.0);
                 mouse_activity = false;
                 PetAction::Reset.emit(app);
@@ -195,7 +195,7 @@ impl XInputConnection {
                     {
                         continue;
                     }
-                    if enabled && !cookie.data.is_null() {
+                    if mode != InputMode::Off && !cookie.data.is_null() {
                         let raw = &*cookie.data.cast::<xinput2::XIRawEvent>();
                         match cookie.evtype {
                             xinput2::XI_RawKeyPress | xinput2::XI_RawKeyRelease => {
@@ -237,7 +237,7 @@ impl XInputConnection {
                     (self.xlib.XFreeEventData)(self.display, cookie);
                 }
             }
-            if enabled && mouse_activity && last_mouse.elapsed() >= MOUSE_INTERVAL {
+            if mode != InputMode::Off && mouse_activity && last_mouse.elapsed() >= MOUSE_INTERVAL {
                 PetAction::Mouse { dx: mouse.0, dy: mouse.1 }.emit(app);
                 mouse = (0.0, 0.0);
                 mouse_activity = false;

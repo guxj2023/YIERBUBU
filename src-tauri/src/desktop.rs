@@ -570,6 +570,25 @@ impl PetMenuAnchor {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputMode {
+    Off,
+    StatsOnly,
+    Interactive,
+}
+
+impl InputMode {
+    fn resolve(visible: bool, paused: bool, settings_focused: bool) -> Self {
+        if !visible || paused {
+            Self::Off
+        } else if settings_focused {
+            Self::StatsOnly
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
 pub struct Desktop {
     file: Mutex<SettingsFile>,
     pack_store: CharacterPackStore,
@@ -638,10 +657,17 @@ impl Desktop {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub(crate) fn input_mode(&self) -> InputMode {
+        InputMode::resolve(
+            self.visible.load(Ordering::Relaxed),
+            self.paused.load(Ordering::Relaxed),
+            self.settings_focused.load(Ordering::Relaxed),
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn input_enabled(&self) -> bool {
-        self.visible.load(Ordering::Relaxed)
-            && !self.paused.load(Ordering::Relaxed)
-            && !self.settings_focused.load(Ordering::Relaxed)
+        self.input_mode() == InputMode::Interactive
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -4102,6 +4128,16 @@ fn pet_visible(desktop: &Desktop) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_keep_counts_without_enabling_pet_actions() {
+        assert_eq!(InputMode::resolve(true, false, true), InputMode::StatsOnly);
+        assert_eq!(InputMode::resolve(true, false, false), InputMode::Interactive);
+        for focused in [false, true] {
+            assert_eq!(InputMode::resolve(false, false, focused), InputMode::Off);
+            assert_eq!(InputMode::resolve(true, true, focused), InputMode::Off);
+        }
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

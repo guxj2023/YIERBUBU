@@ -56,7 +56,7 @@ use windows::{
 };
 
 use super::{MouseButton, PetAction};
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, InputMode};
 
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
 const MOUSE_TIMER: usize = 1;
@@ -437,7 +437,7 @@ impl InputState {
                 WM_INPUT => {
                     let background = (message.wParam.0 & 0xff) as u32 == RIM_INPUTSINK;
                     if !ResetGate::should_drop(&mut self.reset_gate, message.time, Instant::now())
-                        && desktop.input_enabled()
+                        && desktop.input_mode() != InputMode::Off
                     {
                         self.handle_raw_input(HRAWINPUT(message.lParam.0 as _), background);
                     } else {
@@ -462,7 +462,7 @@ impl InputState {
                     self.reset_input(message.time);
                 }
                 WM_TIMER if message.wParam.0 == MOUSE_TIMER && self.mouse_timer => {
-                    if desktop.input_enabled() {
+                    if desktop.input_mode() != InputMode::Off {
                         self.flush_mouse();
                     } else {
                         self.reset_mouse();
@@ -506,10 +506,6 @@ impl InputState {
 
     fn handle_key(&self, key: RAWKEYBOARD, background: bool) {
         let down = u32::from(key.Flags) & RI_KEY_BREAK == 0;
-        // The DOM handles foreground presses. A release can finish a background hold.
-        if down && !background {
-            return;
-        }
         // Windows can report a fake key when a keyboard's input buffer overflows.
         if key.MakeCode == 0xff || key.VKey == 0xff {
             return;
@@ -565,6 +561,13 @@ impl InputState {
             }
             code => code.to_string(),
         };
+        // Foreground presses belong to the DOM. In settings only count them.
+        if down && !background {
+            if self.app.state::<Desktop>().input_mode() == InputMode::StatsOnly {
+                super::stats::record(&self.app, super::stats::Sample::Key(&code));
+            }
+            return;
+        }
         self.send(PetAction::BackgroundKey { code, down });
     }
 
@@ -572,13 +575,10 @@ impl InputState {
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
         let (dx, dy) = self.mouse_movement(device, &mouse);
 
-        // 精确操作：发给中继，它会同时转给对方桌宠和状态页。
-        // 鼠标键的按下/松开在 PetAction::emit 里统一上报，这里只补滚轮和移动。
         if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
-            crate::net::note_mouse_scroll(&self.app);
             self.send(PetAction::Scroll);
         }
-        if dx != 0.0 || dy != 0.0 {
+        if (dx != 0.0 || dy != 0.0) && self.app.state::<Desktop>().input_enabled() {
             crate::net::note_mouse_move(&self.app, dx, dy);
         }
 

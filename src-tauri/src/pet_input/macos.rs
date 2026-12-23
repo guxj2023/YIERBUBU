@@ -17,7 +17,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
 use super::{stats, MouseButton, PetAction};
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, InputMode};
 
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
 const HID_REQUEST_LISTEN_EVENT: u32 = 1;
@@ -280,14 +280,10 @@ struct CallbackState {
 
 impl CallbackState {
     fn handle(&self, event_type: CGEventType, event: &CGEvent) {
-        if !self.app.state::<Desktop>().input_enabled() {
+        let mode = self.app.state::<Desktop>().input_mode();
+        if mode == InputMode::Off {
             self.reset_mouse();
             return;
-        }
-        // 精确操作：发给中继，它会同时转给对方桌宠和状态页。口径和统计一致。
-        // 鼠标键的按下/松开在 PetAction::emit 里统一上报，这里只补滚轮。
-        if event_type == CGEventType::ScrollWheel {
-            crate::net::note_mouse_scroll(&self.app);
         }
         match event_type {
             CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
@@ -301,7 +297,7 @@ impl CallbackState {
                     as f64;
                 let dy = CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaY)
                     as f64;
-                if dx != 0.0 || dy != 0.0 {
+                if mode == InputMode::Interactive && (dx != 0.0 || dy != 0.0) {
                     crate::net::note_mouse_move(&self.app, dx, dy);
                 }
                 let (old_dx, old_dy) = self.mouse_delta.get();

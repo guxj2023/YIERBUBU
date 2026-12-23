@@ -1,5 +1,6 @@
+use crate::desktop::{Desktop, InputMode};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, EventTarget};
+use tauri::{AppHandle, Emitter, EventTarget, Manager};
 
 #[cfg(target_os = "macos")]
 pub mod macos;
@@ -49,7 +50,17 @@ enum PetAction {
 
 impl PetAction {
     fn emit(&self, app: &AppHandle) {
-        stats::record_action(app, self);
+        // Reset 必须始终送达，避免切换焦点后桌宠保留按下状态。
+        if !matches!(self, Self::Reset) {
+            let mode = app.state::<Desktop>().input_mode();
+            if mode == InputMode::Off {
+                return;
+            }
+            stats::record_action(app, self);
+            if mode == InputMode::StatsOnly {
+                return;
+            }
+        }
         // 精确操作：发给中继，它会同时转给对方桌宠和状态页。
         match self {
             #[cfg(target_os = "macos")]
@@ -68,6 +79,7 @@ impl PetAction {
                     crate::net::note_key_release(app, code);
                 }
             }
+            PetAction::Scroll => crate::net::note_mouse_scroll(app),
             PetAction::MouseButton { button, down } => {
                 let name = match button {
                     MouseButton::Left => "左键",
