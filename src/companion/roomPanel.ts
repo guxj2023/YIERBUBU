@@ -26,6 +26,8 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
 
   let room: MenuRoom | null = null;
   let edited = false;
+  let composing = false;
+  let lastDraft: Draft | undefined;
   let busy = false;
   let error = '';
   let pendingAuto: { autoJoin: boolean } | undefined;
@@ -45,17 +47,21 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
   }
 
   function saveDraft(): void {
-    if (!core || !room || busy) return;
+    if (!core || !room || busy || composing) return;
+    const values = draft();
+    // 部分输入法会在 compositionend 后再发一次相同的 input。
+    if (lastDraft?.room === values.room && lastDraft.nickname === values.nickname) return;
+    lastDraft = values;
     edited = true;
     error = '';
     update();
-    const values = draft();
     if (queuedDraft) {
       Object.assign(queuedDraft, values);
       return;
     }
     void enqueue(() => core.invoke<void>('save_companion_draft', values), values).catch(reason => {
       if (queuedDraft) return;
+      lastDraft = undefined;
       error = errorText(reason, '保存房间信息失败');
       update();
     });
@@ -81,9 +87,10 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
     const character = state.character;
     nick.placeholder = character ? `默认用「${character}」` : '默认用角色名';
     if (!room) error = '';
-    if (room && !edited) {
+    if (room && !edited && !composing) {
       if (code.value !== room.room) code.value = room.room;
       if (nick.value !== room.nickname) nick.value = room.nickname;
+      lastDraft = draft();
     }
     update();
   }
@@ -131,12 +138,21 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
     }
   }
 
-  for (const input of [code, nick]) input.addEventListener('input', saveDraft);
+  for (const input of [code, nick]) {
+    input.addEventListener('compositionstart', () => { composing = true; });
+    input.addEventListener('compositionend', () => {
+      composing = false;
+      saveDraft();
+    });
+    input.addEventListener('input', event => {
+      if (!(event instanceof InputEvent && event.isComposing)) saveDraft();
+    });
+  }
 
   // 输入区的方向键、空格、回车和输入法确认都留给编辑器。Tab 仅切换两个输入框。
   section.addEventListener('keydown', event => {
     event.stopPropagation();
-    if (event.isComposing) return;
+    if (composing || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Tab' && (event.target === code || event.target === nick)) {
       event.preventDefault();
       (event.target === code ? nick : code).focus({ preventScroll: true });
@@ -146,7 +162,7 @@ export function createRoomPanel(section: HTMLElement, refresh: () => Promise<voi
   // 键盘触发的 click 的 detail 为 0。忽略双击的第二次，防止刚加入又退出。
   function onMouseClick(button: HTMLButtonElement, handler: () => Promise<void>): void {
     button.addEventListener('click', event => {
-      if (event.detail === 1 && event.button === 0 && !button.disabled) void handler();
+      if (!composing && event.detail === 1 && event.button === 0 && !button.disabled) void handler();
     });
   }
   onMouseClick(auto, toggleAutoJoin);
