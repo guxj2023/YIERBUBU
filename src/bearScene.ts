@@ -69,6 +69,11 @@ export interface HeadHitArea {
   path: Path2D;
   cheek?: Path2D;
   transform: DOMMatrix;
+  /**
+   * 帽子专用的头部锚点（头部局部 → 画布像素）。动作把头部镜像/倾斜绘制、或命中区用了
+   * 简化轮廓时，单独给出帽子该用的真实头形和朝向；缺省时帽子直接复用 path/transform。
+   */
+  hatSpace?: { path: Path2D; transform: DOMMatrix };
 }
 
 interface HeadPaths {

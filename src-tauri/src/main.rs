@@ -17,6 +17,7 @@ mod music;
 mod windows_autostart;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+mod hat;
 mod updater;
 
 fn main() {

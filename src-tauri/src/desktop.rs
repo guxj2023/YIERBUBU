@@ -29,6 +29,7 @@ use crate::character_packs::{
     CharacterSelection, MenuActionSummary, PackError, PackSummary, ValidatedPackPayload,
     BUILTIN_MEMBER_BUBU, BUILTIN_MEMBER_YIER, BUILTIN_PACK_ID,
 };
+use crate::hat::HatId;
 #[cfg(target_os = "macos")]
 use crate::pet_input::macos::{self, InputStatus};
 
@@ -126,6 +127,7 @@ impl Default for RestReminder {
 }
 
 const BUILTIN_AIRPODS_MAX_ID: &str = "airpodsMax";
+const BUILTIN_HAT_ID: &str = "hat";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +175,8 @@ struct Preferences {
     keyboard_layout: KeyboardLayout,
     update_mode: UpdateMode,
     rest_reminder: RestReminder,
+    /// 帽子。加新帽子：这里加一个枚举项 + 前端 hat.ts 里画出来，就这两处。
+    hat: HatId,
 }
 
 impl Default for Preferences {
@@ -191,8 +195,47 @@ impl Default for Preferences {
             keyboard_layout: KeyboardLayout::default(),
             update_mode: UpdateMode::Auto,
             rest_reminder: RestReminder::default(),
+            hat: HatId::None,
         }
     }
+}
+
+/// 配饰表里的内置帽子记录 → 实际生效的帽子：关闭即不戴；开启时缺省/未知款式回落到皇上帽。
+fn builtin_hat_from_accessory(state: &SavedAccessoryState) -> HatId {
+    if !state.enabled {
+        return HatId::None;
+    }
+    state
+        .variant
+        .as_deref()
+        .map(HatId::from_variant)
+        .filter(|hat| *hat != HatId::None)
+        .unwrap_or(HatId::Huangdi)
+}
+
+impl Preferences {
+    /// 当前生效的帽子：以配饰表（builtin:hat）为准，兼容只有旧 `hat` 字段的设置文件。
+    fn effective_hat(&self) -> HatId {
+        self.accessories
+            .get(&format!("builtin:{BUILTIN_HAT_ID}"))
+            .map_or(self.hat, builtin_hat_from_accessory)
+    }
+}
+
+/// 把帽子写入配饰表并同步旧 `hat` 字段；关闭时保留已选款式方便再次戴上。
+fn set_builtin_hat_accessory(preferences: &mut Preferences, hat: HatId) {
+    let entry = preferences
+        .accessories
+        .entry(format!("builtin:{BUILTIN_HAT_ID}"))
+        .or_default();
+    match hat {
+        HatId::None => entry.enabled = false,
+        other => {
+            entry.enabled = true;
+            entry.variant = Some(other.as_str().to_owned());
+        }
+    }
+    preferences.hat = hat;
 }
 
 #[derive(Clone, Deserialize)]
@@ -210,6 +253,7 @@ pub enum PreferenceChange {
     KeyboardLayout(KeyboardLayout),
     UpdateMode(UpdateMode),
     RestReminder(RestReminder),
+    Hat(HatId),
     #[cfg(target_os = "macos")]
     OverFullscreen(bool),
 }
@@ -409,6 +453,17 @@ impl SettingsFile {
         }
         if saved.preferences.rest_reminder.minutes == 0 {
             saved.preferences.rest_reminder.minutes = RestReminder::default().minutes;
+        }
+        // 旧设置文件只有 preferences.hat：迁移成 builtin:hat 配饰记录，并保持两个字段一致。
+        let hat_key = format!("builtin:{BUILTIN_HAT_ID}");
+        if saved.preferences.accessories.contains_key(&hat_key) {
+            let effective = saved.preferences.effective_hat();
+            saved.preferences.hat = effective;
+        } else {
+            let legacy = saved.preferences.hat;
+            if legacy != HatId::None {
+                set_builtin_hat_accessory(&mut saved.preferences, legacy);
+            }
         }
         Self {
             path,
@@ -876,13 +931,21 @@ pub fn set_pet_preference(
             if let Some(variant) = update.variant.as_ref().filter(|s| !s.is_empty()) {
                 entry.variant = Some(variant.clone());
             }
+            let hat = (selection.is_builtin() && update.accessory_id == BUILTIN_HAT_ID)
+                .then(|| builtin_hat_from_accessory(entry));
             if selection.is_builtin() && update.accessory_id == BUILTIN_AIRPODS_MAX_ID {
                 file.saved.preferences.headphones = update.enabled;
+            }
+            if let Some(hat) = hat {
+                file.saved.preferences.hat = hat;
             }
         }
         PreferenceChange::DevicesFacePet(value) => file.saved.preferences.devices_face_pet = value,
         PreferenceChange::KeyboardLayout(value) => file.saved.preferences.keyboard_layout = value,
         PreferenceChange::UpdateMode(value) => file.saved.preferences.update_mode = value,
+        PreferenceChange::Hat(value) => {
+            set_builtin_hat_accessory(&mut file.saved.preferences, value);
+        }
         PreferenceChange::RestReminder(value) => {
             if value.minutes == 0 {
                 return Err("提醒间隔至少为 1 分钟".into());
@@ -915,6 +978,7 @@ pub fn set_pet_preference(
             | PreferenceChange::Accessory(_)
             | PreferenceChange::DevicesFacePet(_)
             | PreferenceChange::KeyboardLayout(_)
+            | PreferenceChange::Hat(_)
     ) {
         app.emit("pet-preferences", preferences)
             .map_err(|error| error.to_string())?;
@@ -4390,6 +4454,64 @@ mod tests {
         assert!(restarted_settings.saved.click_through);
         // Other healthy installed pack remains completely intact & loadable.
         assert!(restarted_store.load_pack_data("example.zero.omitted").is_ok());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hat_migrates_to_builtin_accessory_and_stays_in_sync() {
+        // 旧设置文件只有 preferences.hat：加载时迁移成 builtin:hat 配饰记录。
+        let legacy: Preferences = serde_json::from_str(r#"{"hat":"crown"}"#).unwrap();
+        assert!(legacy.accessories.is_empty());
+        assert_eq!(legacy.effective_hat(), HatId::Crown);
+
+        let root = std::env::temp_dir().join(format!("yierbubu-hat-migration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("settings.json");
+        fs::write(&path, br#"{"preferences":{"hat":"crown"}}"#).unwrap();
+        let migrated = SettingsFile::load(path.clone());
+        let state = migrated
+            .saved
+            .preferences
+            .accessories
+            .get("builtin:hat")
+            .expect("legacy hat should be migrated into accessories");
+        assert!(state.enabled);
+        assert_eq!(state.variant.as_deref(), Some("crown"));
+        assert_eq!(migrated.saved.preferences.hat, HatId::Crown);
+        assert_eq!(migrated.saved.preferences.effective_hat(), HatId::Crown);
+
+        // 关闭帽子保留已选款式；重新开启但缺款式时回落到默认皇上帽。
+        let mut prefs = migrated.saved.preferences.clone();
+        set_builtin_hat_accessory(&mut prefs, HatId::None);
+        assert_eq!(prefs.hat, HatId::None);
+        assert_eq!(prefs.effective_hat(), HatId::None);
+        assert_eq!(
+            prefs.accessories.get("builtin:hat").unwrap().variant.as_deref(),
+            Some("crown")
+        );
+        prefs.accessories.get_mut("builtin:hat").unwrap().enabled = true;
+        prefs.accessories.get_mut("builtin:hat").unwrap().variant = None;
+        assert_eq!(prefs.effective_hat(), HatId::Huangdi);
+
+        // 配饰表里的款式优先于旧字段。
+        prefs.hat = HatId::None;
+        prefs.accessories.get_mut("builtin:hat").unwrap().variant = Some("wizard".into());
+        assert_eq!(prefs.effective_hat(), HatId::Wizard);
+        set_builtin_hat_accessory(&mut prefs, HatId::Santa);
+        assert_eq!(prefs.hat, HatId::Santa);
+        assert_eq!(prefs.accessories.get("builtin:hat").unwrap().variant.as_deref(), Some("santa"));
+
+        // 只有配饰记录、旧字段不一致的设置文件：加载时把旧字段同步过来。
+        fs::write(
+            &path,
+            br#"{"preferences":{"hat":"none","accessories":{"builtin:hat":{"enabled":true,"variant":"santa"}}}}"#,
+        )
+        .unwrap();
+        let synced = SettingsFile::load(path);
+        assert_eq!(synced.saved.preferences.hat, HatId::Santa);
+        assert_eq!(synced.saved.preferences.effective_hat(), HatId::Santa);
 
         let _ = fs::remove_dir_all(&root);
     }

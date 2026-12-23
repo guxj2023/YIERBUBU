@@ -5,6 +5,7 @@ import {
 import {
   appendRoundRect, bell, clamp, clipAboveKeyboard, easeInCubic, easeOutBack, easeOutCubic, mix, oval, smoothStep,
 } from './drawUtils';
+import { drawHat, type HatId } from './hat';
 
 // 还原 681.gif（一二）与 682.gif（布布）的 24 帧「粗现」节奏（0–2300ms），
 // 再在 2300–3000ms 平滑过渡到正常 3/4 坐姿待机。
@@ -355,6 +356,7 @@ export function drawEntrance(
   elapsedMs: number,
   character: Character,
   workstation: Workstation,
+  hat: HatId = 'none',
 ): void {
   const pose = poseAt(clamp(elapsedMs, 0, entranceMs));
   const isBubu = character === '布布';
@@ -556,6 +558,9 @@ export function drawEntrance(
     ctx.stroke(smile);
   }
   ctx.restore();
+  // 帽子跟着钻出来的头一起：仍在外层 clipAboveKeyboard 裁剪内、且坐标已是头部局部，
+  // sideMix 0（正面）→ 1（朝左 3/4），帽子 yaw 同步从 0 转到 -1，和落座后的待机无缝衔接。
+  if (hat !== 'none') drawHat(ctx, new DOMMatrix(), hat, -pose.sideMix);
   ctx.restore();
 
   // 5. 扒在键盘后沿的两只小爪，放在键盘前景上方。
