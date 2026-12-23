@@ -1,7 +1,8 @@
-import { sharecode } from './shared.js';
+import { sharecode, trackComposition } from './shared.js';
 
 const form = document.getElementById('login');
 const password = document.getElementById('password');
+const isComposing = trackComposition(password);
 const toggle = document.getElementById('toggle');
 const button = document.getElementById('submit');
 const feedback = document.getElementById('feedback');
@@ -22,7 +23,7 @@ toggle.addEventListener('click', () => {
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (button.disabled) return;
+  if (button.disabled || isComposing()) return;
   button.disabled = true;
   button.textContent = '正在登录…';
   feedback.textContent = '';

@@ -8,9 +8,8 @@ import { escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createPeer, mirrorPanel, mirrorSourcePanel } from './peerCard.js';
 
 export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refreshGlobal }) {
-  const id = 'mirror-' + seq;
   const peer = createPeer({
-    id,
+    kind: 'mirror',
     list,
     room,
     extraHtml: mirrorPanel(),
@@ -22,6 +21,7 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
     // 自己能选的话，源切角色时镜像不会跟着切。
     lockCharacter: true,
   });
+  const { id } = peer;
   // 没选人不能加入 —— 不知道跟谁，加了也是个空壳。
   peer.q('.join').disabled = true;
   peer.q('.bot-avatar').textContent = '镜';

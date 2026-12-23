@@ -2,11 +2,11 @@
 // 每个虚拟用户一条独立 WebSocket，走和真实客户端完全一样的帧：
 // hello → state → op / anim。
 
-import { CHARACTERS, LAYOUTS, LAYOUT_KEYS, escapeHtml, sharecode, socketUrl } from './shared.js';
+import { LAYOUT_KEYS, escapeHtml, sharecode, trackComposition } from './shared.js';
 import { createMirrorBot } from './mirror.js';
 import { createPeer, testerPanels } from './peerCard.js';
 import { onIdleTextChange, onSnapshot } from './status.js';
-import { memberSignature, renderMember, stickToEnd, updateMember } from './memberCard.js';
+import { syncMemberCards } from './memberCard.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「按下左键」这类带「按下」的写法。
 const MOUSE_OPS = [
@@ -30,7 +30,7 @@ const GESTURES = [
 
 // 从当前快照中找本房间的真人。没有指定目标时沿用广播手势。
 function gestureFrames(kind, target, room) {
-  const to = target === 'peer' ? room?.people.keys().next().value : undefined;
+  const to = target === 'peer' && room ? [...room.people.keys()].find(id => typeof id === 'string') : undefined;
   return [
     { t: 'touch', target, kind, x: 0, y: 0, on: true, to },
     { t: 'touch', target, kind, x: 16, y: 2, on: true, to },
@@ -117,46 +117,9 @@ const WALKS = {
 const bots = new Map(); // botId -> peer
 let botSeq = 0;
 const runners = new Map(); // botId -> runner
-/** roomName -> { name, el, peopleEl, listEl, countEl, bots: Map<id, peer>, people: Map<id, el>, auto } */
 const rooms = new Map();
-
-/**
- * 加过的房间名记在 localStorage 里。
- * 虚拟用户是临时的（刷新就断），但「我这次在测哪几个房间」是有价值的上下文 ——
- * 不记的话刷新之后区块全没了，中继上没人的房间也再选不回来。
- */
-const ROOM_STORE = 'yierbubu.relay.rooms';
-/** 手动关掉的中继房间：快照再推过来也别又建回来。 */
-const HIDDEN_STORE = 'yierbubu.relay.hidden';
-function loadHidden() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(HIDDEN_STORE) || '[]');
-    return new Set(Array.isArray(raw) ? raw.filter((n) => typeof n === 'string' && n) : []);
-  } catch {
-    return new Set();
-  }
-}
-const hiddenRooms = loadHidden();
-function saveHidden() {
-  try { localStorage.setItem(HIDDEN_STORE, JSON.stringify([...hiddenRooms])); } catch { /* 算了 */ }
-}
-function loadRoomNames() {
-  try {
-    const raw = JSON.parse(localStorage.getItem(ROOM_STORE) || '[]');
-    return Array.isArray(raw) ? raw.filter((n) => typeof n === 'string' && n) : [];
-  } catch {
-    return [];
-  }
-}
-function saveRoomNames() {
-  try {
-    // 自动发现的房间跟随中继，刷新页面后也不能变成手动保留的房间。
-    const names = [...rooms.values()].filter(room => !room.auto).map(room => room.name);
-    localStorage.setItem(ROOM_STORE, JSON.stringify(names));
-  } catch {
-    // 存不了就算了，只是刷新后要重选
-  }
-}
+// 手动关闭只隐藏本页这一轮有人在线的房间，清空再加入时重新显示。
+const hiddenRooms = new Set();
 
 const T = {
   add: document.getElementById('t-add'),
@@ -175,29 +138,35 @@ function addMirror(room) {
     bots,
     seq: ++botSeq,
     onCreate: (created) => room.bots.set(created.id, created),
-    onCount: () => paintRoomCount(room),
+    onCount: () => updateRoom(room),
     refreshGlobal,
   });
-  // 镜像自己删卡片时也要从房间的 bot 表里退掉，否则删房间会对着
-  // 已经销毁的 peer 再 dispose 一次（幂等但状态不一致）。
-  const inner = peer?.onRemove;
-  if (peer) peer.onRemove = () => { room.bots.delete(peer.id); inner?.(); };
+  refreshGlobal();
+  // 镜像移除时先从房间注销，再重算人数。
+  const inner = peer.onRemove;
+  peer.onRemove = () => { room.bots.delete(peer.id); inner?.(); };
 }
 
 function refreshGlobal() {
-  T.bots.textContent = bots.size;
+  let count = bots.size;
+  for (const room of rooms.values()) count += room.remoteBots.size;
+  T.bots.textContent = count;
 }
 
-function paintRoomCount(room) {
-  // 按 DOM 数，不按 room.bots —— 镜像由 mirror.js 自己建卡片，
-  // 漏登记就会显示「空房间」。
+function updateRoom(room) {
+  if (rooms.get(room.name) !== room) return;
   const people = room.people.size;
-  const cards = room.listEl.querySelectorAll('.bot').length;
-  const live = room.listEl.querySelectorAll('.bot.live').length;
+  const cards = room.bots.size + room.remoteBots.size;
+  if (people || cards) room.pending = false;
+  else if (!room.pending) {
+    removeRoom(room.name);
+    return;
+  }
+  const live = room.remoteBots.size + [...room.bots.values()].filter(peer => peer.connected()).length;
   const parts = [];
   if (people) parts.push(`${people} 真实`);
   if (cards) parts.push(`${cards} 虚拟${live ? `（${live} 在线）` : ''}`);
-  room.countEl.textContent = parts.length ? parts.join(' · ') : '空房间';
+  room.countEl.textContent = parts.length ? parts.join(' · ') : '待加入';
   if (room.peopleCountEl) room.peopleCountEl.textContent = people ? String(people) : '';
   if (room.botsCountEl) room.botsCountEl.textContent = cards ? String(cards) : '';
 }
@@ -218,11 +187,7 @@ function restoreEmpty() {
   }
 }
 
-/**
- * 建一个房间区块。同名房间只建一次。
- * `auto` = 中继上出现、自动认领的房间（用户没手动加过）。
- */
-function createRoom(name, { auto = false } = {}) {
+function createRoom(name) {
   const existing = rooms.get(name);
   if (existing) return existing;
   const tpl = document.getElementById('tpl-room');
@@ -239,7 +204,9 @@ function createRoom(name, { auto = false } = {}) {
     botsCountEl: el.querySelector('.zone-bots .zone-count'),
     bots: new Map(),
     people: new Map(),
-    auto,
+    remoteBots: new Map(),
+    // 刚创建的房间先留给管理员添加测试员，使用过后再跟随成员自动收起。
+    pending: true,
   };
   rooms.set(name, room);
   el.querySelector('.room-remove').addEventListener('click', () => removeRoom(name, { hide: true }));
@@ -249,15 +216,18 @@ function createRoom(name, { auto = false } = {}) {
       else addMirror(room);
     });
   });
-  paintRoomCount(room);
+  updateRoom(room);
   restoreEmpty();
-  if (!auto) saveRoomNames();
   return room;
 }
 
 function removeRoom(name, { hide = false } = {}) {
   const room = rooms.get(name);
   if (!room) return;
+  rooms.delete(name); // dispose 会回调 updateRoom，先解除关联。
+  if (hide && lastSnapshotData?.detail?.some(r => r.room === name && r.members.length)) {
+    hiddenRooms.add(name);
+  }
   // 拷成数组再遍历 —— dispose 会从 room.bots 里删自己。
   // 必须走 dispose，不能只关 socket：镜像还有一条 watch 订阅，只关主 socket 会漏。
   for (const peer of [...room.bots.values()]) {
@@ -267,14 +237,6 @@ function removeRoom(name, { hide = false } = {}) {
     runners.delete(peer.id);
   }
   room.el.remove();
-  rooms.delete(name);
-  room.people.clear();
-  // 中继上还开着的房间：别让下一次快照又把它建回来
-  if (hide) {
-    hiddenRooms.add(name);
-    saveHidden();
-  }
-  if (!room.auto) saveRoomNames();
   refreshGlobal();
   restoreEmpty();
 }
@@ -282,18 +244,19 @@ function removeRoom(name, { hide = false } = {}) {
 
 /** 一个测试员：公共骨架 + 四组测试按钮。 */
 function createBot(room) {
-  const seq = ++botSeq;
-  const id = 'bot-' + seq;
   const peer = createPeer({
-    id,
+    kind: 'bot',
     list: room.listEl,
     room: room.name,
     extraHtml: testerPanels(KEY_OPS, MOUSE_OPS, GESTURES, ANIMS),
     prefix: '测试员',
-    seq,
+    seq: ++botSeq,
   });
+  const { id } = peer;
   bots.set(id, peer);
   room.bots.set(id, peer);
+  updateRoom(room);
+  refreshGlobal();
 
   const q = peer.q;
   const botSend = (frame) => peer.send(frame);
@@ -308,7 +271,7 @@ function createBot(room) {
     if (!on) runner.stopAll();
     runner.paint();
     refreshGlobal();
-    paintRoomCount(room);
+    updateRoom(room);
   };
   peer.onRemove = () => {
     runner.stopAll();
@@ -316,7 +279,7 @@ function createBot(room) {
     runners.delete(id);
     room.bots.delete(id);
     refreshGlobal();
-    paintRoomCount(room);
+    updateRoom(room);
   };
   peer.onReconnect = () => runner.stopAll();
 
@@ -358,13 +321,8 @@ function repaintAnimGroups() {
 /** 房间已经建过就滚过去闪一下，没建过就建一个。两种都算「选中」。 */
 function focusRoom(name) {
   hiddenRooms.delete(name);
-  saveHidden();
   const existing = rooms.get(name);
   if (existing) {
-    if (existing.auto) {
-      existing.auto = false;
-      saveRoomNames();
-    }
     existing.el.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
     existing.el.classList.remove('room-block-flash');
     void existing.el.offsetWidth; // 重启动画
@@ -375,83 +333,41 @@ function focusRoom(name) {
   if (lastSnapshotData) syncRooms(lastSnapshotData);
 }
 
+let lastRoomList = '';
+function renderRoomList() {
+  const counts = new Map();
+  for (const { room, members } of lastSnapshotData?.detail || []) {
+    if (members.length) counts.set(room, members.length);
+  }
+  for (const name of rooms.keys()) if (!counts.has(name)) counts.set(name, 0);
+  const names = [...counts.keys()].sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
+  const html = names.length
+    ? names.map(name => {
+        const mine = rooms.has(name);
+        const meta = mine ? '已添加' : counts.get(name) + ' 人在线';
+        return '<button type="button" class="room-item' + (mine ? ' added' : '') + '" data-room="' +
+          escapeHtml(name) + '"><span class="room-item-name">' + escapeHtml(name) +
+          '</span><span class="room-item-meta">' + meta + '</span></button>';
+      }).join('')
+    : '<span class="pop-hint">中继上还没有房间，新建一个</span>';
+  if (html === lastRoomList) return;
+  lastRoomList = html;
+  T.roomList.innerHTML = html;
+}
+
 function openRoomPop() {
-  T.roomList.innerHTML = '<span class="pop-hint">读取中…</span>';
+  renderRoomList();
   T.pop.hidden = false;
   T.newName.value = '';
-  void (async () => {
-    // 候选 = 中继上存在的房间 ∪ 这次已经加过的房间（只列「有人且没加过」的话，
-    // 加过就消失、空房间选不到）。
-    const counts = new Map();
-    try {
-      const res = await fetch('/status?sharecode=' + encodeURIComponent(sharecode()), { cache: 'no-store' });
-      const data = await res.json();
-      for (const item of data.detail || []) {
-        counts.set(item.room, (item.members || []).length);
-      }
-    } catch {
-      // 读不到就当没有中继侧的信息，已有的房间名照样能列
-    }
-    const names = [...counts.keys()];
-    for (const name of rooms.keys()) if (!counts.has(name)) names.push(name);
-    names.sort((a, b) => (counts.get(b) || 0) - (counts.get(a) || 0) || a.localeCompare(b));
-
-    T.roomList.innerHTML = names.length
-      ? names.map((name) => {
-          const mine = rooms.has(name);
-          const live = counts.get(name) || 0;
-          const meta = mine ? '已添加' : live ? `${live} 人在线` : '空房间';
-          return '<button type="button" class="room-item' + (mine ? ' added' : '') + '" data-room="' +
-            escapeHtml(name) + '"><span class="room-item-name">' + escapeHtml(name) +
-            '</span><span class="room-item-meta">' + meta + '</span></button>';
-        }).join('')
-      : '<span class="pop-hint">中继上还没有房间，新建一个</span>';
-  })();
+  T.newName.focus();
 }
 
 function closeRoomPop() {
   T.pop.hidden = true;
 }
 
-// ---- 房间树：中继快照 → 房间里的真实成员 ----
-
-/** 中继上的房间，没建过就自动认领（用户手动关掉的不算）。 */
-function ensureRoom(name) {
-  const existing = rooms.get(name);
-  if (existing) return existing;
-  if (hiddenRooms.has(name)) return null;
-  return createRoom(name, { auto: true });
-}
-
-/** 虚拟用户的 id 前缀。它们有自己的控制卡，不再画一张只读卡。 */
 function isVirtualId(id) {
   return id.startsWith('bot-') || id.startsWith('mirror-');
-}
-
-function syncPeople(view, members, data) {
-  const seen = new Set();
-  for (const member of members) {
-    if (!member.id || isVirtualId(member.id)) continue;
-    seen.add(member.id);
-    let card = view.people.get(member.id);
-    if (!card) {
-      card = document.createElement('div');
-      view.people.set(member.id, card);
-      card.innerHTML = renderMember(member, data);
-      card.dataset.signature = memberSignature(member, data);
-      view.peopleEl.appendChild(card);
-      // 必须在插进 DOM 之后：否则 clientHeight 是 0，滚不到底。
-      stickToEnd(card);
-    } else {
-      // 原地更新：整张重画会把流水区换掉，正在拖的滚动条当场失效。
-      updateMember(card, member, data);
-    }
-  }
-  for (const [id, card] of [...view.people]) {
-    if (seen.has(id)) continue;
-    card.remove();
-    view.people.delete(id);
-  }
 }
 
 /** 「在线 · 未加入房间」：不是房间，但得让人看见这些人在用 app。 */
@@ -474,26 +390,7 @@ function syncLobby(data) {
     const botsEl = el.querySelector('.room-block-bots');
     botsEl.remove();
   }
-  const seen = new Set();
-  for (const member of list) {
-    seen.add(member.id);
-    let card = lobbyView.people.get(member.id);
-    if (!card) {
-      card = document.createElement('div');
-      card.innerHTML = renderMember(member, data);
-      card.dataset.signature = memberSignature(member, data);
-      lobbyView.people.set(member.id, card);
-      lobbyView.listEl.appendChild(card);
-      stickToEnd(card);
-    } else {
-      updateMember(card, member, data);
-    }
-  }
-  for (const [id, card] of [...lobbyView.people]) {
-    if (seen.has(id)) continue;
-    card.remove();
-    lobbyView.people.delete(id);
-  }
+  syncMemberCards(lobbyView.people, lobbyView.listEl, list, data);
   lobbyView.el.querySelector('.room-block-count').textContent = `${list.length} 人`;
 }
 
@@ -503,21 +400,28 @@ let lastSnapshotData = null;
 function syncRooms(data) {
   lastSnapshotData = data;
   const active = new Map();
-  for (const room of data.detail || []) {
-    active.set(room.room, room.members || []);
-    ensureRoom(room.room);
+  for (const { room, members } of data.detail || []) {
+    if (!members.length) continue;
+    active.set(room, members);
+    if (!hiddenRooms.has(room)) createRoom(room);
+  }
+  for (const name of hiddenRooms) {
+    if (!active.has(name)) hiddenRooms.delete(name);
   }
   syncLobby(data);
-  // 最后一人离开后，整间房会从快照消失。手动房间和有测试员的房间
-  // 保留容器，但真实成员必须按空列表更新。自动收起不等于手动隐藏。
   for (const [name, view] of rooms) {
-    if (!active.has(name) && view.auto && !view.bots.size) {
-      removeRoom(name);
-      continue;
+    const people = [], remoteBots = [];
+    for (const member of active.get(name) || []) {
+      if (!isVirtualId(member.id)) people.push(member);
+      // 本页已有控制卡的虚拟用户不重复显示，其他工作台的连接仍要可见。
+      else if (!view.bots.get(member.id)?.connected()) remoteBots.push(member);
     }
-    syncPeople(view, active.get(name) || [], data);
-    paintRoomCount(view);
+    syncMemberCards(view.people, view.peopleEl, people, data);
+    syncMemberCards(view.remoteBots, view.listEl, remoteBots, data);
+    updateRoom(view);
   }
+  if (!T.pop.hidden) renderRoomList();
+  refreshGlobal();
   restoreEmpty();
 }
 
@@ -531,7 +435,7 @@ const noteSaveBtn = document.getElementById('note-save');
 const noteClearBtn = document.getElementById('note-clear');
 const noteCancelBtn = document.getElementById('note-cancel');
 const noteCloseBtn = document.getElementById('note-close');
-let noteEditingId = '';
+let noteEditor = null;
 
 function findMemberInSnapshot(id) {
   const data = lastSnapshotData;
@@ -550,7 +454,7 @@ function noteHint(text, error = false) {
 
 function openNoteEditor(id) {
   if (!noteModal || !id) return;
-  noteEditingId = id;
+  noteEditor = { id };
   const member = findMemberInSnapshot(id);
   const note = lastSnapshotData?.notes?.[id]?.note || '';
   noteWho.innerHTML = '给 <b>' + escapeHtml(member?.nickname || id) + '</b> 写备注' +
@@ -568,7 +472,7 @@ function openNoteEditor(id) {
 function closeNoteEditor() {
   if (!noteModal || noteModal.hidden) return;
   noteModal.hidden = true;
-  noteEditingId = '';
+  noteEditor = null;
 }
 
 async function saveNote(id, note) {
@@ -582,23 +486,25 @@ async function saveNote(id, note) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ok === false) throw new Error(data?.error || ('HTTP ' + res.status));
-  if (lastSnapshotData) {
-    lastSnapshotData = { ...lastSnapshotData, notes: data.notes || {} };
-    syncRooms(lastSnapshotData);
-  }
+  return data.notes;
 }
 
 async function submitNote(note) {
-  if (!noteEditingId || !noteSaveBtn) return;
-  const id = noteEditingId;
+  if (!noteEditor || noteSaveBtn.disabled) return;
+  const editor = noteEditor;
+  const before = lastSnapshotData;
   noteSaveBtn.disabled = true;
   noteClearBtn.disabled = true;
   noteInput.disabled = true;
   noteHint('保存中…');
   try {
-    await saveNote(id, note);
+    const notes = await saveNote(editor.id, note);
+    // 旧请求不能覆盖更新的快照，也不能关掉后来打开的编辑框。
+    if (editor !== noteEditor) return;
+    if (notes && before === lastSnapshotData) syncRooms({ ...before, notes });
     closeNoteEditor();
   } catch (error) {
+    if (editor !== noteEditor) return;
     noteInput.disabled = false;
     noteSaveBtn.disabled = false;
     noteClearBtn.disabled = false;
@@ -608,7 +514,7 @@ async function submitNote(note) {
 
 function bindNoteEditor() {
   if (!noteModal) return;
-  // 成员卡会被快照就地重建，按钮用事件委托挂，不能在卡片上单独绑。
+  // 备注按钮和已有的备注徽标共用入口。
   document.addEventListener('click', (event) => {
     const target = event.target.closest?.('[data-note-id]');
     if (!target || noteModal.contains(target)) return;
@@ -623,23 +529,9 @@ function bindNoteEditor() {
   noteModal.addEventListener('click', (event) => {
     if (event.target === noteModal) closeNoteEditor();
   });
-  noteInput?.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      void submitNote(noteInput.value);
-    } else if (event.key === 'Escape') {
-      event.preventDefault();
-      closeNoteEditor();
-    }
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !noteModal.hidden) closeNoteEditor();
-  });
 }
 
 function start() {
-  // 先按上次记下的房间名把区块搭回来（虚拟用户不恢复，它们本来就是临时的）
-  for (const name of loadRoomNames()) createRoom(name);
   restoreEmpty();
 
   const addRoom = (name) => {
@@ -657,7 +549,17 @@ function start() {
     else closeRoomPop();
   });
   document.addEventListener('click', closeRoomPop);
-  document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeRoomPop(); });
+  const isComposing = trackComposition(document);
+  document.addEventListener('keydown', (event) => {
+    if (isComposing(event) || event.repeat) return;
+    if (event.key === 'Escape') {
+      if (!noteModal.hidden) closeNoteEditor();
+      else closeRoomPop();
+    } else if (event.key === 'Enter' && event.target === noteInput) {
+      event.preventDefault();
+      void submitNote(noteInput.value);
+    }
+  });
   T.pop.addEventListener('click', (event) => {
     event.stopPropagation();
     const name = event.target.closest('[data-room]')?.dataset.room;
@@ -666,13 +568,8 @@ function start() {
     focusRoom(name);
     closeRoomPop();
   });
+  // 输入房间码时，回车只用于输入法确认。创建由按钮触发。
   T.newOk.addEventListener('click', () => addRoom(T.newName.value));
-  T.newName.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') {
-      event.preventDefault();
-      addRoom(T.newName.value);
-    }
-  });
 
   // 房间树由快照驱动：中继上出现的房间自动认领，成员卡片就地更新。
   onSnapshot(syncRooms);
