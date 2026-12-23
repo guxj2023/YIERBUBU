@@ -2,7 +2,7 @@ name: Character Plugin & Cross-Platform Regression
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     paths:
       - 'src/**'
       - 'src-tauri/**'
@@ -14,6 +14,7 @@ on:
       - 'vite.config.ts'
       - '.github/workflows/character-plugins.yml'
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:

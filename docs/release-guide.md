@@ -65,6 +65,38 @@ CI 工作流（`.github/workflows/release.yml` 和 `.github/workflows/linux.yml`
 
 ---
 
+## 更新说明（notes）编写规范
+
+客户端更新弹窗、GitHub Release 页面共用同一份更新说明（`latest.json` 的 `notes` 字段），**只写桌面客户端用户可见的变化**：
+
+- **写**：桌面端新功能、缺陷修复、性能与体验变化（动作渲染、更新提示、设置项、快捷键等）。
+- **不写**：中继/服务端改动（工作台界面与按钮、状态页、成员卡展示、推送接口、部署等）、CI/工作流、文档、测试、版本号提交。
+- 以用户视角描述现象，不出现「服务端」「工作台」「状态页」「成员卡」「relay」「CI」「workflow」「部署」等内部实现词；中继相关但客户端可见的能力用用户能理解的说法，例如「支持接收远程推送的更新提示」。
+- 只写 `- ` 条目，不要包含 `chore(release): vX.Y.Z` 标题行（CI 取 tag 提交正文时会自动去掉）。
+
+本 fork 的 tag 提交采用 `chore(release): vX.Y.Z` + 正文写更新说明，CI 默认把正文当作 notes（`workflow_dispatch` 的 `notes` 输入优先）。
+
+CI 的 `Generate updater manifest` 步骤在生成清单前会执行 `node scripts/check-release-notes.mjs <notes文件>`，命中上述禁用词会直接失败；本地手动发版时可先跑同一命令自检：
+
+```bash
+node scripts/check-release-notes.mjs ./release-notes.txt
+```
+
+---
+
+## 中继（relay）版本与发版约定
+
+中继（`relay/`）与桌面客户端同仓库同分支，协议两端（`relay/src/protocol.js` 与 `src-tauri/src/net/`）需要一起改，但**版本号和发版节奏独立**：
+
+- 版本号：`relay/package.json` 的 `version`（同步改 `relay/package-lock.json` 两处），`/health`、`/status` 与工作台右上角「中继 vX.Y.Z」读的就是它（`RELAY_VERSION` 可覆盖）。
+- 改动记录：写在 `relay/CHANGELOG.md`，每次部署前把新改动归到对应版本下。
+- 更新版本号与 CHANGELOG，在 `relay/` 执行 `npm ci` 和 `npm test`，提交并推送附注标签 `relay-vX.Y.Z`，再部署中继。`relay-v*` 不会触发客户端 Release workflow（只匹配 `v*`）。
+- 密码工作台首次配置或重设时，双击[设置工作台密码.command](../relay/设置工作台密码.command)。每次发布都从该电脑的 `relay/` 运行 `npm run --silent bundle`，用输出的临时目录发布。只从 Git 检出代码会缺少校验文件。
+- 按[中继升级与回归](../relay/README.md#升级与回归)先验证 WorkBuddy 测试应用的登录、退出、备注恢复和实时订阅。测试部署和正式部署后分别核对 `/health` 版本，在本机设置 `RELAY_BASE_URL`，从 `relay/` 运行 `npm run check:admin`，确认工作台有内容、`GET /notes` 可读、`/status` 和 `watch` 正常。验收不触发「推送更新」。
+- 与客户端的关系：客户端 tag `vX.Y.Z` 只发客户端；若某版本同时依赖新中继（如新帧、新字段），先部署中继并打 `relay-v*`，客户端更新说明里仍只写客户端可见变化，不写中继细节。
+
+---
+
 ## 3. 标准发版流程（推荐：GitHub Actions 自动出三端包）
 
 假设本次要发布版本 **`0.2.0`**（Tag 为 **`v0.2.0`**），按以下 5 步顺序执行：
