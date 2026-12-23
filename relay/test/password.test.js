@@ -80,10 +80,33 @@ test('本地设置密码，只打包加盐校验值和运行文件，错误配�
   assert.throws(() => loadPassword(file), /无效/);
 });
 
+test('POST 登录检查来源、JSON 格式和大小，缺少凭据不会误报密码错误', async t => {
+  const { base } = await startRelay(t, undefined, [], password);
+  const url = base + '/admin/session';
+  const post = (body, headers = {}) => fetch(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: base, ...headers }, body,
+  });
+  const missing = await fetch(url);
+  assert.equal(missing.status, 401);
+  assert.equal(await missing.text(), '');
+  assert.equal((await post(JSON.stringify({ password }), { origin: 'https://other.invalid' })).status, 403);
+  assert.equal((await post(JSON.stringify({ password }), { 'content-type': 'text/plain' })).status, 415);
+  assert.equal((await post('invalid')).status, 400);
+  assert.equal((await post('{}')).status, 400);
+  assert.equal((await post(JSON.stringify({ password: '大'.repeat(1024) }))).status, 413);
+  const wrong = await post(JSON.stringify({ password: 'wrong' }));
+  assert.equal(wrong.status, 401);
+  assert.deepEqual(await wrong.json(), { ok: false, code: 'password_mismatch' });
+  assert.equal(wrong.headers.get('set-cookie'), null);
+  assert.equal((await post(JSON.stringify({ password }))).status, 204);
+});
+
 test('密码登录后 HTTP 与 watch 共用会话，退出后立即撤销，重启后需要重新登录', async t => {
   const { base, restart } = await startRelay(t, undefined, ['--require-admin'], password);
   const get = (path, headers) => fetch(base + path, { headers });
-  const login = () => get('/admin/session?sharecode=test', { authorization: basic(password) });
+  const login = () => fetch(base + '/admin/session?sharecode=test', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password }),
+  });
   const page = await (await get('/')).text();
   assert.match(page, /type="password"/);
   assert.doesNotMatch(page, /tester\.js|s-push-update/);

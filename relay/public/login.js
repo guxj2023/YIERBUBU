@@ -27,13 +27,18 @@ form.addEventListener('submit', async event => {
   button.textContent = '正在登录…';
   feedback.textContent = '';
   try {
-    const bytes = new TextEncoder().encode('admin:' + password.value);
     const res = await fetch('/admin/session' + query, {
-      headers: { Authorization: 'Basic ' + btoa(String.fromCharCode(...bytes)) },
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password: password.value }),
       cache: 'no-store', redirect: 'error',
     });
-    if (res.status === 401) feedback.textContent = '密码不正确，请重新输入。';
-    else if (res.status === 429) feedback.textContent = '尝试次数过多，请稍后再试。';
+    if (res.status === 401) {
+      const result = await res.json().catch(() => null);
+      feedback.textContent = result?.code === 'password_mismatch'
+        ? '密码与当前中继不匹配，请重新输入。' : '登录请求被拒绝，请检查工作台入口。';
+    } else if ([400, 403, 405, 413, 415].includes(res.status)) {
+      feedback.textContent = '登录请求异常，请检查网关和中继版本。';
+    } else if (res.status === 429) feedback.textContent = '尝试次数过多，请稍后再试。';
     else if (res.status !== 204) feedback.textContent = '工作台暂时无法登录，请稍后再试。';
     else {
       // 检查网关是否放行了会话 Cookie，避免成功后循环回到登录页。

@@ -9,6 +9,33 @@ const LIFETIME = 12 * 60 * 60 * 1000;
 const MAX_SESSIONS = 12;
 const MAX_FAILURES = 6;
 const WINDOW = 60_000;
+const MAX_LOGIN_BYTES = 2048;
+
+async function readLogin(req) {
+  // 兼容旧版工作台和验收脚本。新版只发一次 JSON 请求，不依赖网关转发 Authorization。
+  if (req.method === 'GET') {
+    const auth = req.headers.authorization || '';
+    if (!auth.startsWith('Basic ') || auth.length > 1024) return { status: 401 };
+    const value = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+    if (!value.startsWith('admin:') || !value.slice(6)) return { status: 401 };
+    return { password: value.slice(6) };
+  }
+  if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    return { status: 415 };
+  }
+  if (Number(req.headers['content-length']) > MAX_LOGIN_BYTES) return { status: 413 };
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    bytes += chunk.length;
+    if (bytes <= MAX_LOGIN_BYTES) chunks.push(chunk);
+  }
+  if (bytes > MAX_LOGIN_BYTES) return { status: 413 };
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return { status: 400 }; }
+  if (typeof body?.password !== 'string' || !body.password) return { status: 400 };
+  return { password: body.password };
+}
 
 function sameSite(req) {
   const site = req.headers['sec-fetch-site'];
@@ -57,7 +84,7 @@ function createSessions(verify) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Vary', 'Authorization, Cookie');
     const finish = status => { res.writeHead(status); res.end(); };
-    if (req.method !== 'GET') return finish(405);
+    if (req.method !== 'GET' && (logout || req.method !== 'POST')) return finish(405);
     if (!sameSite(req)) return finish(403);
     const previous = cookieValue(req.headers.cookie, COOKIE);
     if (logout) {
@@ -67,11 +94,8 @@ function createSessions(verify) {
       return finish(204);
     }
 
-    // WorkBuddy 网关可能限制 POST。只在登录请求的 Authorization 头中接收密码。
-    const auth = req.headers.authorization || '';
-    if (!auth.startsWith('Basic ') || auth.length > 1024) return finish(401);
-    const value = Buffer.from(auth.slice(6), 'base64').toString('utf8');
-    if (!value.startsWith('admin:') || !value.slice(6)) return finish(401);
+    const { password, status } = await readLogin(req);
+    if (status) return finish(status);
 
     // 单管理员共用失败计数。串行校验限制 scrypt 内存占用。
     while (failures.length && failures[0] <= Date.now() - WINDOW) failures.shift();
@@ -81,9 +105,12 @@ function createSessions(verify) {
     }
     checking = true;
     try {
-      if (!await verify(value.slice(6))) {
+      if (!await verify(password)) {
         failures.push(Date.now());
-        return finish(401);
+        // 只有实际校验未通过时才给出这个标记，网关也可能直接返回 401。
+        res.writeHead(401, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, code: 'password_mismatch' }));
+        return;
       }
     } finally {
       checking = false;

@@ -171,10 +171,11 @@ npm start            # 默认 3000，可用 PORT 改
 每次发布都重新打包，发布完成后清理临时目录。已在运行的服务要重启或重新部署才会读取新密码。
 
 **验收**。先在 WorkBuddy 测试应用用 HTTPS 打开工作台，确认密码登录、刷新保持登录、备注读取、实时订阅和退出都正常，
-再更新正式中继。网关需转发 `Authorization`、`Set-Cookie`、`Cookie`、`X-Relay-Action` 和 WebSocket。
+再更新正式中继。网关需转发 `POST /admin/session` 的 JSON 请求体、`Set-Cookie`、`Cookie`、`X-Relay-Action` 和 WebSocket。
 也可将本机 `RELAY_BASE_URL` 设为目标 HTTPS 根地址（可带 `?sharecode=...`，本机回环可用 HTTP），执行 `npm run check:admin`。
 脚本核对 `/health` 版本，检查匿名访问限制，提示输入密码，用独立会话检查工作台、`GET /notes`、`/rankings`、`/status` 和 `watch` 后退出。
 验收不会写备注或推送更新。根路径返回 200 本身不能证明管理员可用。
+若提示「密码与当前中继不匹配」，请核对打包时使用的校验文件。若提示登录请求被拒绝或请求异常，先检查分享链接、网关转发及中继版本。
 
 **旧部署兼容**。也支持单独配置 `RELAY_ADMIN_TOKEN`，或用 `--admin-sha256` 传入高强度随机令牌的摘要
 （本机设置 64 位十六进制随机令牌后用 `npm run --silent admin:digest` 计算）。密码模式和令牌模式互斥。
@@ -188,7 +189,7 @@ npm start            # 默认 3000，可用 PORT 改
 | 路径 | 用途 |
 |---|---|
 | `/` | 密码模式下未登录时显示登录页，登录后显示工作台。未启用密码的部署对匿名访问返回空白 HTML（200） |
-| `/admin/session`、`/admin/logout` | 密码模式专用，通过 HTTPS 请求头登录、退出。登录成功时返回 204 和 HttpOnly 会话 Cookie |
+| `POST /admin/session`、`GET /admin/logout` | 密码模式专用。登录成功时返回 204 和 HttpOnly 会话 Cookie，退出需带 `X-Relay-Action: logout` |
 | `/download` | 公开下载页：给朋友打开的静态页，列出最新版本三端安装包，不涉及任何成员信息 |
 | `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按版本缓存 60 秒探测 Release 里实际存在的包（`HEAD` 回源 GitHub，404 的跳过） |
 | `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
@@ -209,7 +210,7 @@ npm start            # 默认 3000，可用 PORT 改
 **工作台单独校验管理员身份**。每个客户端都带有中继域名和分享码，供联机与自动更新使用。
 成员 IP、归属地、操作流水和「推送更新」仅对管理员开放。
 
-- 在浏览器里输入工作台密码即可。密码只在登录请求头中发送。60 秒内连续输错 6 次会临时限制重试。
+- 工作台和验收脚本通过 HTTPS 在登录请求的 JSON 正文中提交密码。中继仍兼容旧版的 GET 登录请求和 Basic 请求头，两种方式共用 60 秒内连续输错 6 次的限制。
   会话最长 12 小时，保存在单个中继进程内。退出会撤销当前浏览器的会话和订阅，进程重启后所有设备都需重新登录。
 - 未授权时，`/status`、`/rankings`、`/push-update`、`/release` 和 `/notes` 返回 401，`watch` 订阅以 4401 关闭。
   密码模式下写备注和推送更新需要 `X-Relay-Action: write`，工作台自动附带。普通客户端仍可加入房间。
