@@ -5,16 +5,8 @@ type Draft = { room: string; nickname: string };
 export interface MenuRoom extends Draft {
   autoJoin: boolean;
   joined: boolean;
-  connected: boolean;
   // 正在编辑的草稿可以和当前会话不同。
   joinedRoom: string;
-  joinedNickname: string;
-}
-
-interface MenuHost {
-  refresh(): Promise<void>;
-  visible(): boolean;
-  keyboardFocus(): boolean;
 }
 
 function errorText(error: unknown, fallback: string): string {
@@ -23,18 +15,16 @@ function errorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
-export function createRoomPanel(section: HTMLElement, host: MenuHost) {
+export function createRoomPanel(section: HTMLElement, refresh: () => Promise<void>) {
   const core = tauri?.core;
-  const note = section.querySelector<HTMLElement>('#room-note')!;
+  const feedback = section.querySelector<HTMLElement>('#room-error')!;
   const code = section.querySelector<HTMLInputElement>('#room-code')!;
   const nick = section.querySelector<HTMLInputElement>('#room-nick')!;
   const auto = section.querySelector<HTMLButtonElement>('#room-auto')!;
-  const join = section.querySelector<HTMLButtonElement>('#room-join')!;
-  const leave = section.querySelector<HTMLButtonElement>('#room-leave')!;
+  const action = section.querySelector<HTMLButtonElement>('#room-action')!;
   const draft = (): Draft => ({ room: code.value.trim(), nickname: nick.value.trim() });
 
   let room: MenuRoom | null = null;
-  let character = '';
   let edited = false;
   let busy = false;
   let error = '';
@@ -65,79 +55,36 @@ export function createRoomPanel(section: HTMLElement, host: MenuHost) {
       return;
     }
     void enqueue(() => core.invoke<void>('save_companion_draft', values), values).catch(reason => {
-      if (queuedDraft || busy) return;
+      if (queuedDraft) return;
       error = errorText(reason, '保存房间信息失败');
       update();
     });
   }
 
-  function focusables(): HTMLElement[] {
-    return [code, nick, auto, join, leave].filter(el => !el.disabled && !el.closest('[hidden]'));
-  }
-
-  function restoreFocus(force = false): void {
-    if (!host.keyboardFocus() || !host.visible()) return;
-    const active = document.activeElement;
-    if (!force && !section.contains(active)) return;
-    const controls = focusables();
-    if (active instanceof HTMLElement && controls.includes(active)) return;
-    controls[0]?.focus({ preventScroll: true });
-  }
-
   function update(): void {
     const joined = room?.joined === true;
-    const values = draft();
     code.disabled = nick.disabled = !room;
     code.readOnly = nick.readOnly = busy;
     auto.disabled = !room || busy;
     auto.setAttribute('aria-checked', String(autoJoin()));
-    join.textContent = joined ? '重新加入' : '加入房间';
-    join.hidden = room?.joined === true && values.room === room.joinedRoom
-      && (values.nickname || character) === room.joinedNickname;
-    join.disabled = !room || busy || !values.room;
-    leave.hidden = !joined;
-    leave.disabled = !joined || busy;
-
-    note.dataset.state = 'idle';
-    if (!room) note.textContent = '中继未启动';
-    else if (error) note.textContent = error;
-    else if (!joined) note.textContent = '在线，未加入房间';
-    else {
-      note.textContent = room.connected ? `已加入「${room.joinedRoom}」` : `正在加入「${room.joinedRoom}」…`;
-      note.dataset.state = room.connected ? 'joined' : 'joining';
-    }
-    restoreFocus();
+    // 按钮只跟随当前会话。改草稿、连接中或重连都不切换操作。
+    action.textContent = joined ? '退出房间' : '加入房间';
+    action.disabled = !room || busy || (!joined && !code.value.trim());
+    action.title = room?.joined ? `退出「${room.joinedRoom}」` : '';
+    feedback.textContent = error;
+    feedback.hidden = !error;
   }
 
   function render(state: { room?: MenuRoom | null; character: string }): void {
     room = state.room ?? null;
-    character = state.character;
+    const character = state.character;
     nick.placeholder = character ? `默认用「${character}」` : '默认用角色名';
-    if (!room?.joined || room.connected) stopPolling();
     if (!room) error = '';
     if (room && !edited) {
       if (code.value !== room.room) code.value = room.room;
       if (nick.value !== room.nickname) nick.value = room.nickname;
     }
     update();
-  }
-
-  // 最多刷新四次，一次只挂一个定时器。连接成功、退出或关闭菜单后停止。
-  let timer: number | undefined;
-  const delays = [350, 550, 900, 1400];
-  function stopPolling(): void {
-    window.clearTimeout(timer);
-    timer = undefined;
-  }
-
-  function poll(index = 0): void {
-    if (index >= delays.length || !room?.joined || room.connected || !host.visible()) return;
-    const id = window.setTimeout(async () => {
-      if (!host.visible() || !room?.joined || room.connected) return;
-      await host.refresh().catch(console.error);
-      if (timer === id) poll(index + 1);
-    }, delays[index]);
-    timer = id;
   }
 
   async function toggleAutoJoin(): Promise<void> {
@@ -157,43 +104,52 @@ export function createRoomPanel(section: HTMLElement, host: MenuHost) {
     }
   }
 
-  async function runAction(kind: 'join' | 'leave'): Promise<void> {
-    if (!core || !room || busy) return;
+  async function toggleRoom(): Promise<void> {
+    if (!core || !room || action.disabled) return;
+    const leaving = room.joined;
     // 入队前同时取三个值，避免等待保存期间的菜单刷新混入旧设置。
     const values = { ...draft(), autoJoin: autoJoin() };
-    if (kind === 'join' && !values.room) return;
-    stopPolling();
     busy = true;
     error = '';
     update();
     try {
-      await enqueue(() => kind === 'leave'
+      await enqueue(() => leaving
         ? core.invoke<void>('leave_companion')
         : core.invoke<void>('join_companion', values));
-      edited = false;
-      error = '';
-      await host.refresh();
-      if (kind === 'join') poll();
+      // 退出只结束当前会话。即使之前的草稿保存失败，也保留输入供下次加入。
+      if (!leaving) {
+        edited = false;
+        error = '';
+      }
+      await refresh();
     } catch (reason) {
-      error = errorText(reason, kind === 'leave' ? '退出房间失败' : '加入房间失败');
+      error = errorText(reason, leaving ? '退出房间失败' : '加入房间失败');
     } finally {
       busy = false;
       update();
-      restoreFocus(true);
     }
   }
 
-  for (const input of [code, nick]) {
-    input.addEventListener('input', saveDraft);
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' || event.isComposing) return;
+  for (const input of [code, nick]) input.addEventListener('input', saveDraft);
+
+  // 输入区的方向键、空格、回车和输入法确认都留给编辑器。Tab 仅切换两个输入框。
+  section.addEventListener('keydown', event => {
+    event.stopPropagation();
+    if (event.isComposing) return;
+    if (event.key === 'Tab' && (event.target === code || event.target === nick)) {
       event.preventDefault();
-      if (!join.hidden && !join.disabled) void runAction('join');
+      (event.target === code ? nick : code).focus({ preventScroll: true });
+    }
+  });
+
+  // 键盘触发的 click 的 detail 为 0。忽略双击的第二次，防止刚加入又退出。
+  function onMouseClick(button: HTMLButtonElement, handler: () => Promise<void>): void {
+    button.addEventListener('click', event => {
+      if (event.detail === 1 && event.button === 0 && !button.disabled) void handler();
     });
   }
-  auto.addEventListener('click', toggleAutoJoin);
-  join.addEventListener('click', () => void runAction('join'));
-  leave.addEventListener('click', () => void runAction('leave'));
+  onMouseClick(auto, toggleAutoJoin);
+  onMouseClick(action, toggleRoom);
 
-  return { render, focusables, stopPolling };
+  return render;
 }

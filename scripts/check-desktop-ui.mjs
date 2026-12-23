@@ -1839,8 +1839,6 @@ async function runTests(port, baseUrl) {
       const opacityNumber = document.querySelector('#opacity-number');
       const scaleInitial = { min: scaleSlider.min, max: scaleSlider.max, value: scaleSlider.value, number: scaleNumber.value };
       const opacityInitial = { min: opacitySlider.min, max: opacitySlider.max, value: opacitySlider.value, number: opacityNumber.value };
-      const roomNote = document.querySelector('#room-note').textContent;
-      const roomLeaveHidden = document.querySelector('#room-leave').hidden;
 
       const resetMenu = async () => {
         window.dispatchEvent(new Event('focus'));
@@ -2051,20 +2049,26 @@ async function runTests(port, baseUrl) {
       const roomCodeInput = document.querySelector('#room-code');
       const roomNickInput = document.querySelector('#room-nick');
       const roomAutoBtn = document.querySelector('#room-auto');
-      const roomJoinBtn = document.querySelector('#room-join');
-      const roomLeaveBtn = document.querySelector('#room-leave');
+      const roomAction = document.querySelector('#room-action');
+      const clickRoom = (button) => button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      const roomButton = () => {
+        const { left, top, width, height } = roomAction.getBoundingClientRect();
+        return {
+          position: [left, top, width, height],
+          label: roomAction.textContent, disabled: roomAction.disabled, title: roomAction.title,
+          single: roomPanel.querySelectorAll('button:not([role="switch"])').length === 1,
+          noStatus: !document.querySelector('#room-note') && document.querySelector('#room-error').hidden,
+        };
+      };
       const roomInit = {
+        ...roomButton(),
         open: !roomPanel.hidden,
         inRoot: roomPanel.closest('#menu-root') !== null,
         noSubmenu: document.querySelector('#room-trigger') === null && document.querySelector('#submenu-room') === null,
         rootOpen: !document.querySelector('#menu-root').hidden,
-        note: document.querySelector('#room-note').textContent,
-        noteState: document.querySelector('#room-note').dataset.state,
         code: roomCodeInput.value,
         nick: roomNickInput.value,
         autoChecked: roomAutoBtn.getAttribute('aria-checked'),
-        joinHidden: roomJoinBtn.hidden,
-        leaveHidden: roomLeaveBtn.hidden,
         fields: roomPanel.querySelectorAll('.menu-text-input').length,
         legacySettingsButton: roomPanel.querySelector('[data-action="roomSettings"]') !== null,
       };
@@ -2077,37 +2081,34 @@ async function runTests(port, baseUrl) {
       setRoomInput(roomNickInput, '布布');
       await new Promise((r) => setTimeout(r, 60));
       const roomEditedState = {
-        note: document.querySelector('#room-note').textContent,
-        joinLabel: roomJoinBtn.textContent,
-        joinHidden: roomJoinBtn.hidden,
-        leaveHidden: roomLeaveBtn.hidden,
+        ...roomButton(),
         lastDraft: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'save_companion_draft').at(-1),
       };
       setRoomInput(roomCodeInput, '   ');
       await new Promise((r) => setTimeout(r, 30));
-      const roomEmptyDisabled = roomJoinBtn.disabled;
+      const roomEmptyJoined = roomButton();
+      clickRoom(roomAction);
+      await new Promise((r) => setTimeout(r, 60));
+      const roomEmptyLeft = roomButton();
       setRoomInput(roomCodeInput, 'newroom');
       await new Promise((r) => setTimeout(r, 30));
-      roomAutoBtn.click();
+      clickRoom(roomAutoBtn);
       await new Promise((r) => setTimeout(r, 40));
       const roomAutoOff = {
         checked: roomAutoBtn.getAttribute('aria-checked'),
         last: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'set_companion_auto_join').at(-1),
       };
-      roomAutoBtn.click();
+      clickRoom(roomAutoBtn);
       await new Promise((r) => setTimeout(r, 40));
       const roomAutoOn = {
         checked: roomAutoBtn.getAttribute('aria-checked'),
         last: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'set_companion_auto_join').at(-1),
       };
-      roomJoinBtn.click();
+      clickRoom(roomAction);
       await new Promise((r) => setTimeout(r, 100));
       const roomJoined = {
+        ...roomButton(),
         lastJoin: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'join_companion').at(-1),
-        note: document.querySelector('#room-note').textContent,
-        noteState: document.querySelector('#room-note').dataset.state,
-        joinHidden: roomJoinBtn.hidden,
-        leaveHidden: roomLeaveBtn.hidden,
         panelOpen: !roomPanel.hidden,
         code: roomCodeInput.value,
         nick: roomNickInput.value,
@@ -2116,19 +2117,14 @@ async function runTests(port, baseUrl) {
       window.__menuMock.emit('pet-menu-opened', null);
       await new Promise((r) => setTimeout(r, 90));
       const roomConnected = {
-        note: document.querySelector('#room-note').textContent,
-        noteState: document.querySelector('#room-note').dataset.state,
+        ...roomButton(),
         autoChecked: roomAutoBtn.getAttribute('aria-checked'),
       };
-      roomLeaveBtn.click();
+      clickRoom(roomAction);
       await new Promise((r) => setTimeout(r, 100));
       const roomLeft = {
+        ...roomButton(),
         lastLeave: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'leave_companion').at(-1),
-        note: document.querySelector('#room-note').textContent,
-        joinLabel: roomJoinBtn.textContent,
-        joinHidden: roomJoinBtn.hidden,
-        joinDisabled: roomJoinBtn.disabled,
-        leaveHidden: roomLeaveBtn.hidden,
         panelOpen: !roomPanel.hidden,
         code: roomCodeInput.value,
         nick: roomNickInput.value,
@@ -2164,8 +2160,7 @@ async function runTests(port, baseUrl) {
       const zeroHeadphonesHidden = document.querySelector('#headphones-trigger').hidden;
       const zeroLegacySwitchesAbsent = document.querySelector('#root-hat-toggle') === null
         && document.querySelector('#root-headphones-toggle') === null;
-      const zeroRoomNote = document.querySelector('#room-note').textContent;
-      const zeroRoomLeaveHidden = document.querySelector('#room-leave').hidden;
+      const zeroRoomDisabled = ['code', 'nick', 'auto', 'action'].every(id => document.querySelector('#room-' + id).disabled);
       const zeroTheme = document.documentElement.dataset.theme;
       const zeroSwitch = document.querySelector('#switch-character').textContent;
       const zeroFit = window.__menuMock.fitCalls.at(-1);
@@ -2264,8 +2259,6 @@ async function runTests(port, baseUrl) {
         zeroLegacySwitchesAbsent,
         scaleInitial,
         opacityInitial,
-        roomNote,
-        roomLeaveHidden,
         scaleSliderApply,
         scaleNumberApply,
         scaleClampApply,
@@ -2277,7 +2270,8 @@ async function runTests(port, baseUrl) {
         liveClosedDelta,
         roomInit,
         roomEditedState,
-        roomEmptyDisabled,
+        roomEmptyJoined,
+        roomEmptyLeft,
         roomAutoOff,
         roomAutoOn,
         roomJoined,
@@ -2286,8 +2280,7 @@ async function runTests(port, baseUrl) {
         zeroInteractHidden,
         zeroHatHidden,
         zeroHeadphonesHidden,
-        zeroRoomNote,
-        zeroRoomLeaveHidden,
+        zeroRoomDisabled,
         zeroTheme,
         zeroSwitch,
         zeroSwitchAfterPrefs,
@@ -2379,8 +2372,6 @@ async function runTests(port, baseUrl) {
       `Scale slider bounds mismatch: ${JSON.stringify(menuChecks.scaleInitial)}`);
     assert(menuChecks.opacityInitial?.min === '10' && menuChecks.opacityInitial?.max === '100' && menuChecks.opacityInitial?.number === '100',
       `Opacity slider bounds mismatch: ${JSON.stringify(menuChecks.opacityInitial)}`);
-    assert(menuChecks.roomNote === '已加入「yierbubu」' && menuChecks.roomLeaveHidden === false,
-      `Room menu state mismatch: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.zeroLegacySwitchesAbsent === true, 'Legacy standalone root switches should be gone');
     assert(menuChecks.scaleSliderApply?.scale === 80 && menuChecks.scaleAfterSlider?.number === '80' && menuChecks.scaleAfterSlider?.open,
       `Scale slider apply mismatch: ${JSON.stringify({ a: menuChecks.scaleSliderApply, s: menuChecks.scaleAfterSlider })}`);
@@ -2390,24 +2381,33 @@ async function runTests(port, baseUrl) {
       `Scale clamp mismatch: ${JSON.stringify({ a: menuChecks.scaleClampApply, s: menuChecks.scaleAfterClamp })}`);
     assert(menuChecks.opacityApply?.opacity === 30 && menuChecks.opacityAfterSlider?.number === '30' && menuChecks.opacityAfterSlider?.open,
       `Opacity slider apply mismatch: ${JSON.stringify({ a: menuChecks.opacityApply, s: menuChecks.opacityAfterSlider })}`);
+    for (const [state, label, disabled] of [
+      [menuChecks.roomInit, '退出房间', false],
+      [menuChecks.roomEditedState, '退出房间', false],
+      [menuChecks.roomEmptyJoined, '退出房间', false],
+      [menuChecks.roomEmptyLeft, '加入房间', true],
+      [menuChecks.roomJoined, '退出房间', false],
+      [menuChecks.roomConnected, '退出房间', false],
+      [menuChecks.roomLeft, '加入房间', false],
+    ]) {
+      assert(state.single && state.noStatus && state.label === label && state.disabled === disabled
+        && state.position[2] > 0 && JSON.stringify(state.position) === JSON.stringify(menuChecks.roomInit.position),
+        'Unexpected room action or position: ' + JSON.stringify(state));
+    }
     assert(
       menuChecks.roomInit?.open && menuChecks.roomInit?.inRoot && menuChecks.roomInit?.noSubmenu
-        && menuChecks.roomInit?.rootOpen && menuChecks.roomInit?.note === '已加入「yierbubu」' && menuChecks.roomInit?.noteState === 'joined'
+        && menuChecks.roomInit?.rootOpen
         && menuChecks.roomInit?.code === 'yierbubu' && menuChecks.roomInit?.nick === '一二'
-        && menuChecks.roomInit?.autoChecked === 'true' && menuChecks.roomInit?.joinHidden === true
-        && menuChecks.roomInit?.leaveHidden === false && menuChecks.roomInit?.fields === 2
+        && menuChecks.roomInit?.autoChecked === 'true' && menuChecks.roomInit?.fields === 2
         && menuChecks.roomInit?.legacySettingsButton === false,
       `Room panel initial state mismatch: ${JSON.stringify(menuChecks.roomInit)}`,
     );
     assert(
-      menuChecks.roomEditedState?.note === '已加入「yierbubu」'
-        && menuChecks.roomEditedState?.joinLabel === '重新加入' && menuChecks.roomEditedState?.joinHidden === false
-        && menuChecks.roomEditedState?.leaveHidden === false
+      menuChecks.roomEditedState?.title === '退出「yierbubu」'
         && menuChecks.roomEditedState?.lastDraft?.args?.room === 'newroom'
         && menuChecks.roomEditedState?.lastDraft?.args?.nickname === '布布',
       `Room draft auto-save mismatch: ${JSON.stringify(menuChecks.roomEditedState)}`,
     );
-    assert(menuChecks.roomEmptyDisabled === true, 'Join button should disable when the room code is empty');
     assert(
       menuChecks.roomAutoOff?.checked === 'false' && menuChecks.roomAutoOff?.last?.args?.autoJoin === false
         && menuChecks.roomAutoOn?.checked === 'true' && menuChecks.roomAutoOn?.last?.args?.autoJoin === true,
@@ -2416,29 +2416,24 @@ async function runTests(port, baseUrl) {
     assert(
       menuChecks.roomJoined?.lastJoin?.args?.room === 'newroom' && menuChecks.roomJoined?.lastJoin?.args?.nickname === '布布'
         && menuChecks.roomJoined?.lastJoin?.args?.autoJoin === true
-        && menuChecks.roomJoined?.note === '正在加入「newroom」…' && menuChecks.roomJoined?.noteState === 'joining'
-        && menuChecks.roomJoined?.joinHidden === true && menuChecks.roomJoined?.leaveHidden === false
         && menuChecks.roomJoined?.panelOpen === true && menuChecks.roomJoined?.code === 'newroom'
         && menuChecks.roomJoined?.nick === '布布',
       `Room join mismatch: ${JSON.stringify(menuChecks.roomJoined)}`,
     );
     assert(
-      menuChecks.roomConnected?.note === '已加入「newroom」' && menuChecks.roomConnected?.noteState === 'joined'
-        && menuChecks.roomConnected?.autoChecked === 'true',
+      menuChecks.roomConnected?.title === '退出「newroom」' && menuChecks.roomConnected?.autoChecked === 'true',
       `Room connected state mismatch: ${JSON.stringify(menuChecks.roomConnected)}`,
     );
     assert(
       menuChecks.roomLeft?.lastLeave?.cmd === 'leave_companion'
-        && menuChecks.roomLeft?.note === '在线，未加入房间' && menuChecks.roomLeft?.joinLabel === '加入房间'
-        && menuChecks.roomLeft?.joinHidden === false && menuChecks.roomLeft?.joinDisabled === false
-        && menuChecks.roomLeft?.leaveHidden === true && menuChecks.roomLeft?.panelOpen === true
+        && menuChecks.roomLeft?.panelOpen === true
         && menuChecks.roomLeft?.code === 'newroom' && menuChecks.roomLeft?.nick === '布布',
       `Room leave mismatch: ${JSON.stringify(menuChecks.roomLeft)}`,
     );
     assert(menuChecks.liveClosedDelta === 0, `Live adjustments (including room join/leave) should not close the menu: ${menuChecks.liveClosedDelta}`);
 
     assert(menuChecks.zeroInteractHidden && menuChecks.zeroTheme === 'cool' && menuChecks.zeroSwitch === '叫小芽来顶班', `0-action external menu failed: ${JSON.stringify(menuChecks)}`);
-    assert(menuChecks.zeroHatHidden && menuChecks.zeroHeadphonesHidden && menuChecks.zeroRoomNote === '中继未启动' && menuChecks.zeroRoomLeaveHidden,
+    assert(menuChecks.zeroHatHidden && menuChecks.zeroHeadphonesHidden && menuChecks.zeroRoomDisabled,
       `0-action external menu should hide builtin-only submenus: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.zeroSwitchAfterPrefs === '叫小芽来顶班', 'pet-preferences must not clobber external pack menu label');
     assert(menuChecks.zeroFit.width < menuChecks.builtinFit.width - 100, `0-action menu width should collapse to root-only: ${menuChecks.zeroFit.width} vs ${menuChecks.builtinFit.width}`);
@@ -2475,7 +2470,7 @@ async function runTests(port, baseUrl) {
   }
   const { checkCompanionUI } = await import('./companion-ui.mjs');
   await checkCompanionUI(withPage, port, baseUrl, menuMockScript);
-  results.push('desktop-peer-window-upstream-features', 'desktop-companion-room-writes');
+  results.push('desktop-peer-window-upstream-features', 'desktop-companion-room-writes', 'desktop-companion-room-input');
   return results;
 }
 

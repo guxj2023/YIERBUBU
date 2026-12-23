@@ -652,18 +652,14 @@ for (const control of sliderControls) {
   });
 }
 
-const roomPanel = createRoomPanel(roomSection, {
-  refresh,
-  visible: () => !closing && !peerMode && !rootMenu.hidden,
-  keyboardFocus: () => keyboardFocus,
-});
+const renderRoom = createRoomPanel(roomSection, refresh);
 
 function renderDynamicMenus(state: PetMenuState): void {
   renderAccessoryMenus(state);
   renderHeadphonesMenu(state);
   if (typeof state.scale === 'number') renderSliderControl(scaleControl, state.scale);
   if (typeof state.opacity === 'number') renderSliderControl(opacityControl, state.opacity);
-  roomPanel.render(state);
+  renderRoom(state);
 }
 
 function applyMenuState(state: PetMenuState) {
@@ -674,7 +670,6 @@ function applyMenuState(state: PetMenuState) {
   peerMenu.hidden = !peerMode;
   rootMenu.hidden = peerMode;
   if (peerMode) {
-    roomPanel.stopPolling();
     applyCharacter(state.peerCharacter === '布布' ? '布布' : '一二');
     return;
   }
@@ -813,7 +808,6 @@ function dismiss(action?: MenuActionPayload) {
   if (closing) return;
   closing = true;
   closeSubmenus();
-  roomPanel.stopPolling();
   // 收起时把焦点还给 body，窗口复用时下次打开不会残留上一个焦点项
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   void tauri?.core.invoke('close_pet_menu', { action: action ?? null }).catch(console.error);
@@ -841,7 +835,7 @@ function toggleHeadphonesWear(): void {
   void applyMenuAction({ headphones: currentState.headphones?.enabled !== true });
 }
 
-// 只给根菜单的直接菜单项绑定点击：房间区里的加入/退出按钮也是 role=menuitem，不能被当成关闭动作。
+// 只给根菜单的直接菜单项绑定点击。房间表单独立处理交互。
 const rootMenuItems = [...rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
   .filter((item) => item.parentElement === rootMenu);
 for (const item of rootMenuItems) {
@@ -928,11 +922,8 @@ document.addEventListener('keydown', (event) => {
   const input = event.target instanceof HTMLInputElement ? event.target : null;
   if (input) {
     if (event.key === 'Tab') {
-      // 房间面板按输入框 → 自动加入开关 → 加入 / 退出按钮循环；滑条控件仍在滑条和数字框间切换。
-      const roomFocusables = input.closest('#room-section') ? roomPanel.focusables() : [];
       const control = input.closest('.menu-control');
-      const inputs = control ? [...control.querySelectorAll<HTMLInputElement>('input')] : [];
-      const focusables: HTMLElement[] = roomFocusables.length > 1 ? roomFocusables : inputs;
+      const focusables = control ? [...control.querySelectorAll<HTMLInputElement>('input')] : [];
       if (focusables.length > 1) {
         event.preventDefault();
         setKeyboardFocus(true);
@@ -951,7 +942,6 @@ document.addEventListener('keydown', (event) => {
         closeSubmenus();
         def.trigger.focus();
       } else {
-        // 根菜单里的房间输入框：Esc 直接收起菜单
         dismiss();
       }
     }
@@ -961,7 +951,7 @@ document.addEventListener('keydown', (event) => {
   const activePanel = active?.closest<HTMLDivElement>('[role="menu"]') ?? rootMenu;
   const panelItems = menuItems(activePanel);
   const current = active ? panelItems.indexOf(active) : -1;
-  // 焦点还在菜单容器上（刚打开）：向下从根菜单第一项开始，别先落在房间区的「退出房间」上。
+  // 菜单刚打开时，向下从第一项开始。
   const fromContainer = active === null;
   const openKey = expandLeft ? 'ArrowLeft' : 'ArrowRight';
   const closeKey = expandLeft ? 'ArrowRight' : 'ArrowLeft';
@@ -1034,9 +1024,7 @@ document.addEventListener('keydown', (event) => {
       if (!panelItems.length) return;
       event.preventDefault();
       {
-        const next = fromContainer
-          ? (panelItems.find((el) => !roomSection.contains(el)) ?? panelItems[0])
-          : panelItems[(current + 1) % panelItems.length];
+        const next = fromContainer ? panelItems[0] : panelItems[(current + 1) % panelItems.length];
         next.focus();
         next.scrollIntoView({ block: 'nearest' });
       }
