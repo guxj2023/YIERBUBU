@@ -19,12 +19,14 @@ relay/
     auth.js      兼容显式配置管理员令牌的部署
     static.js    静态资源路径归一化与 Public 目录边界判断（工作台入口门禁）
     notes.js     管理员给成员 id 写的备注：校验、JSON 文件持久化（data/notes.json）
+    rankings.js  校验并保存设备上报的每日汇总，生成四项排名
   public/
     login.html   工作台密码登录页
     index.html   工作台页面（管理员）
     download.html 公开下载页（给朋友看的静态页，数据走 /download-info）
     app-icon.png 下载页用的应用图标
     status.js    状态渲染 + WebSocket 订阅（轮询兜底）
+    rankings.js  管理员日榜弹窗及日期、项目切换
     tester.js    虚拟用户测试入口
     memberCard.js 成员卡渲染（状态页和测试台共用）
     mirror.js    工作台「镜像」虚拟用户：跟随某个源用户的操作
@@ -74,6 +76,7 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml net:: -- --include-igno
 |---|---|---|---|
 | c→s | `hello` | `room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?` | 连接后第一帧；`room` 为空 = 只在线、不进任何房间 |
 | c→s | `state` | `character, keyboardLayout, hat, selection?, headphones?, idle?, anim?` | 角色、配列、帽子、角色包选择、耳机、长待机状态、正在演的动作 |
+| c→s | `inputStats` | `stats: {date, keys, clicks, scrolls, mousePx}` | 本地日期和四项累计值，已握手的客户端都可以上报，仅中继接收 |
 | c→s | `op` | `op` | 协作事件（`按 KeyA` / `松开 KeyA` / `按下左键` / `松开左键` / `滚轮` / `移动鼠标 +12,-4`），广播 + 记进状态页（`松开` 只广播不记流水） |
 | c→s | `anim` | `kind, on, ms?` | 内置待机/进场离场，或外部角色包的时间线动作 id（≤64 字节，`[A-Za-z0-9_-]`、首字符字母数字）；接收端按本机时钟起算；`ms` 只在有固定时长的动作上带 |
 | c→s | `animOff` | — | 结束当前动作（测试入口用） |
@@ -119,8 +122,17 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml net:: -- --include-igno
 `ms` 带固定时长（循环待机不带），对端按 `kind` 在自己的角色包索引里找同名动作重播，
 收到 `off` 停掉。这样外部角色包的菜单动作、待机/随机动作都能同步给对方。
 
-**不存任何内容**：`state` 只暂存在内存里，给后加入的一方补一次画面；进程重启即清空。
-`op` 只有物理键码和鼠标动作名，不含输入的文字。
+房间的 `state` 和操作流水只保存在内存，进程重启即清空。`op` 包含物理键码和鼠标动作，不含输入的文字。
+
+### 键鼠日榜
+
+登录工作台后，点击「键鼠日榜」可按日期查看按键、点击、滚轮和鼠标移动距离。打开时每 15 秒刷新一次。桌面设置页只显示自己的今日数据。
+
+- 新版桌宠在首次连接、重连和切房后上报当日汇总，此后每 15 秒检查一次，只发送有变化的值。未进房也计入。连续运行跨过午夜时补发前一天的最终汇总，首次启动不回传历史。当天掉线后重连会补齐，跨日离线或退出前尚未同步的增量可能缺失。
+- 统计使用与设置页相同的四个数值。点击包含左键、右键和其他点击。鼠标距离按 4,000 个移动单位约合 1 米显示，按原始值排序。日榜不使用会限频或合并的房间 `op` 帧。旧版客户端没有汇总时不上榜。
+- 身份取自 `hello.id`。桌宠首次启动时在本机 `companion.json` 中保存随机 ID，已有 ID 继续使用。相同 ID 同一天的每项取最大值，换房、重连和重发不重复加分。每项只列出有用量的设备，同分并列。多台设备分别排名。ID 和数值由客户端提供，仅供趣味比较。
+- 按客户端的本地日期 `YYYY-MM-DD` 归档。工作台默认显示北京时间今天，保留今天和此前 6 天，另接受快一天的时区。仅接受与北京时间相差不超过一天的上报，每个日期最多 1,000 台设备。
+- 日榜文件只保存日期、ID、昵称和四项汇总。默认路径为 `relay/data/rankings.json`，可用 `RELAY_RANKINGS_FILE` 指定持久卷。变动后合并写盘，正常停止时保存，启动时恢复。发布包不包含该文件，重新部署前需另行保留。按键分布、每小时明细和统计文件留在桌宠本机。汇总不进入房间、镜像、流水或 `watch` 快照。
 
 ## 版本与发版
 
@@ -161,7 +173,7 @@ npm start            # 默认 3000，可用 PORT 改
 **验收**。先在 WorkBuddy 测试应用用 HTTPS 打开工作台，确认密码登录、刷新保持登录、备注读取、实时订阅和退出都正常，
 再更新正式中继。网关需转发 `Authorization`、`Set-Cookie`、`Cookie`、`X-Relay-Action` 和 WebSocket。
 也可将本机 `RELAY_BASE_URL` 设为目标 HTTPS 根地址（可带 `?sharecode=...`，本机回环可用 HTTP），执行 `npm run check:admin`。
-脚本核对 `/health` 版本，检查匿名访问限制，提示输入密码，用独立会话检查工作台、`GET /notes`、`/status` 和 `watch` 后退出。
+脚本核对 `/health` 版本，检查匿名访问限制，提示输入密码，用独立会话检查工作台、`GET /notes`、`/rankings`、`/status` 和 `watch` 后退出。
 验收不会写备注或推送更新。根路径返回 200 本身不能证明管理员可用。
 
 **旧部署兼容**。也支持单独配置 `RELAY_ADMIN_TOKEN`，或用 `--admin-sha256` 传入高强度随机令牌的摘要
@@ -180,6 +192,7 @@ npm start            # 默认 3000，可用 PORT 改
 | `/download` | 公开下载页：给朋友打开的静态页，列出最新版本三端安装包，不涉及任何成员信息 |
 | `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按版本缓存 60 秒探测 Release 里实际存在的包（`HEAD` 回源 GitHub，404 的跳过） |
 | `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
+| `GET /rankings` | 仅管理员可读。可选参数 `date=YYYY-MM-DD` 和 `metric=keys`（默认）、`clicks`、`scrolls` 或 `mousePx`。返回 `{ok, today, date, dates, metric, rows}`，行内包含排名、设备 ID、昵称、管理员备注和四项累计值 |
 | `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用；也带 `version`/`startedAt`，工作台右上角据此显示中继版本与启动时间）；需要管理员权限 |
 | `/release` | 最新客户端发布信息：`{ok, version, pubDate, minSupportedVersion, notes, platforms, checkedAt, stale}`；回源 GitHub 最新 Release 的 `latest.json`，服务端缓存 60 秒（失败 10 秒后重试）；仓库还没发过 Release 时 `version` 为 `null`，回源失败且无历史结果时返回 `502`。工作台右上角「客户端 vX.Y.Z · MM-DD」读的就是它；需要管理员权限 |
 | `/push-update` | 向所有在线客户端广播最新版本提示；需要管理员权限 |
@@ -198,7 +211,7 @@ npm start            # 默认 3000，可用 PORT 改
 
 - 在浏览器里输入工作台密码即可。密码只在登录请求头中发送。60 秒内连续输错 6 次会临时限制重试。
   会话最长 12 小时，保存在单个中继进程内。退出会撤销当前浏览器的会话和订阅，进程重启后所有设备都需重新登录。
-- 未授权时，`/status`、`/push-update`、`/release` 和 `/notes` 返回 401，`watch` 订阅以 4401 关闭。
+- 未授权时，`/status`、`/rankings`、`/push-update`、`/release` 和 `/notes` 返回 401，`watch` 订阅以 4401 关闭。
   密码模式下写备注和推送更新需要 `X-Relay-Action: write`，工作台自动附带。普通客户端仍可加入房间。
 - 仅在令牌模式下接受 `x-relay-admin` 请求头、`relay_admin` Cookie 和旧 HTTP 调试参数。不要把密码放进链接。
 - `/download`、`/download-info`、`/updater/*`、`/health` 保持公开（仍受网关 sharecode 保护）。

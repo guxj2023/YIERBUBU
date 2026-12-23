@@ -21,7 +21,7 @@ impl Drop for Relay {
     }
 }
 
-async fn start_relay() -> (Relay, String) {
+async fn start_relay(data: &std::path::Path) -> (Relay, String) {
     let mut relay = Relay(
         Command::new("node")
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../relay"))
@@ -29,9 +29,11 @@ async fn start_relay() -> (Relay, String) {
             .env("RELAY_HOST", "127.0.0.1")
             .env("PORT", "0")
             .env_remove("RELAY_ADMIN_TOKEN")
+            .env("RELAY_NOTES_FILE", data.join("notes.json"))
+            .env("RELAY_RANKINGS_FILE", data.join("rankings.json"))
             .env(
-                "RELAY_NOTES_FILE",
-                std::env::temp_dir().join(format!("yb-test-{}-notes.json", std::process::id())),
+                "RELAY_ADMIN_PASSWORD_FILE",
+                data.join("admin-password.json"),
             )
             .stdout(Stdio::piped())
             .spawn()
@@ -81,6 +83,7 @@ fn connect(initial: Arc<Session>) -> (watch::Sender<Arc<Session>>, mpsc::Unbound
                 "test",
             )
         },
+        Vec::new,
         move |_, text| {
             let _ = send.send(serde_json::from_str(text).unwrap());
         },
@@ -105,7 +108,8 @@ async fn expect_peer(events: &mut mpsc::UnboundedReceiver<Value>, event: &str, i
 #[ignore = "requires node and npm ci in relay; run net:: with --include-ignored"]
 async fn room_switch_with_local_node_relay() {
     timeout(Duration::from_secs(15), async {
-        let (_relay, addr) = start_relay().await;
+        let data = tempfile::tempdir().unwrap();
+        let (_relay, addr) = start_relay(data.path()).await;
         let (_a, mut a) = connect(identity(&addr, "a", "one"));
         let (switch, mut b) = connect(identity(&addr, "b", "one"));
         let (_c, mut c) = connect(identity(&addr, "c", "two"));

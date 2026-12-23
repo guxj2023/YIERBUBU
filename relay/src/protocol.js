@@ -8,6 +8,7 @@
  * c→s   state         {character, keyboardLayout, hat?, selection?, headphones?, music?, preferences?}
  * c→s   op            {op}                      协作事件，广播 + 记进状态页
  *                                                （op / anim / touch / state 四类都会落事件流水）
+ * c→s   inputStats    {stats:{date,keys,clicks,scrolls,mousePx}} 设备本地当日累计，仅供中继日榜
  * c→s   anim          {kind, on}
  * c→s   animOff       {}                        测试入口用：结束当前动作
  * c→s   touch         {target, kind, x, y, on, to?}
@@ -20,7 +21,7 @@
  * s→c   peerBye       {id}
  * s→c   snapshot      {data}                    给 watch 的
  *
- * 不存任何内容：state 只暂存在内存里，给后加入的一方补一次画面；进程重启即清空。
+ * 房间 state 只暂存在内存里，给后加入的一方补一次画面。inputStats 单独持久化，不广播。
  */
 
 /** 各字段的长度上限。中继不解释内容，只防单个客户端把内存撑爆。 */

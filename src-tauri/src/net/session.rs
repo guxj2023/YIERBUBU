@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+const STATS_INTERVAL: Duration = Duration::from_secs(15);
 
 pub(super) struct Session {
     pub identity: Companion,
@@ -70,6 +71,7 @@ impl Session {
     async fn exchange(
         &self,
         initial: &impl Fn(&Companion) -> [String; 2],
+        stats: &impl Fn() -> Vec<String>,
         receive: &impl Fn(&Session, &str),
     ) {
         let (socket, _) = match connect_async(&self.identity.addr).await {
@@ -85,7 +87,27 @@ impl Session {
         for frame in initial(&self.identity) {
             tx.send(frame).expect("new session owns the receiver");
         }
-        *self.outbound.lock().unwrap() = Some(tx);
+        *self.outbound.lock().unwrap() = Some(tx.clone());
+
+        // 每次连接在 hello 和 state 后补发一次，之后只发变化的当日累计值。
+        // 切房、掉线会与读写一起取消，不给旧会话留下后台任务。
+        let report = async {
+            let mut last = None;
+            let mut timer = tokio::time::interval(STATS_INTERVAL);
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                timer.tick().await;
+                for frame in stats() {
+                    if last.as_ref() == Some(&frame) {
+                        continue;
+                    }
+                    if tx.send(frame.clone()).is_err() {
+                        return;
+                    }
+                    last = Some(frame);
+                }
+            }
+        };
 
         // 两个方向共用生命周期。任一方向断开或切房，另一个也随即释放。
         let write = async {
@@ -104,7 +126,7 @@ impl Session {
                 }
             }
         };
-        tokio::select! { _ = write => {}, _ = read => {} }
+        tokio::select! { _ = write => {}, _ = read => {}, _ = report => {} }
     }
 }
 
@@ -112,6 +134,7 @@ impl Session {
 pub(super) async fn follow(
     mut sessions: watch::Receiver<Arc<Session>>,
     initial: impl Fn(&Companion) -> [String; 2],
+    stats: impl Fn() -> Vec<String>,
     receive: impl Fn(&Session, &str),
     clear: impl Fn(&Session),
 ) {
@@ -120,7 +143,7 @@ pub(super) async fn follow(
         let change = tokio::select! {
             biased;
             changed = sessions.changed() => Some(changed),
-            () = current.exchange(&initial, &receive) => None,
+            () = current.exchange(&initial, &stats, &receive) => None,
         };
         current.outbound.lock().unwrap().take();
         clear(&current);
@@ -164,6 +187,10 @@ mod tests {
         )
     }
 
+    fn stats_frame() -> Value {
+        serde_json::from_str::<Value>(crate::net::CONTRACT).unwrap()["inputStats"].clone()
+    }
+
     async fn accept(listener: &TcpListener) -> WebSocketStream<TcpStream> {
         let (tcp, _) = listener.accept().await.unwrap();
         accept_async(tcp).await.unwrap()
@@ -180,7 +207,13 @@ mod tests {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let slow = session_at(&listener, "slow");
             let (tx, rx) = watch::channel(slow.clone());
-            let worker = tokio::spawn(follow(rx, handshake, |_, _| {}, |_| {}));
+            let worker = tokio::spawn(follow(
+                rx,
+                handshake,
+                || vec![stats_frame().to_string()],
+                |_, _| {},
+                |_| {},
+            ));
             // 让旧服务器只接收 TCP，不完成 WebSocket 握手。
             let (_delayed, _) = listener.accept().await.unwrap();
             tx.send_replace(session_at(&listener, "skipped"));
@@ -190,8 +223,9 @@ mod tests {
             assert_eq!(frame(&mut socket).await["room"], "current");
             assert!(!slow.connected());
             assert!(active.connected());
-            active.send_frame(json!({"t":"next"})).unwrap();
             assert_eq!(frame(&mut socket).await["t"], "state");
+            assert_eq!(frame(&mut socket).await, stats_frame());
+            active.send_frame(json!({"t":"next"})).unwrap();
             assert_eq!(frame(&mut socket).await["t"], "next");
 
             // 旧收件人离开后，定向请求不能变成发给所有人的帧。
@@ -205,6 +239,8 @@ mod tests {
             tx.send_replace(lobby.clone());
             let mut next = accept(&listener).await;
             assert_eq!(frame(&mut next).await["room"], "");
+            assert_eq!(frame(&mut next).await["t"], "state");
+            assert_eq!(frame(&mut next).await, stats_frame());
             assert!(old_sender.is_closed());
             assert!(!active.connected());
             assert!(lobby.send_frame(json!({"t":"next"})).is_err());
@@ -226,6 +262,7 @@ mod tests {
             let worker = tokio::spawn(follow(
                 rx,
                 handshake,
+                || vec![stats_frame().to_string()],
                 move |_, text| {
                     events.send(text.to_owned()).unwrap();
                 },
@@ -236,6 +273,7 @@ mod tests {
             assert_eq!(hello["t"], "hello");
             assert_eq!(hello["nickname"], "name");
             assert_eq!(frame(&mut socket).await["t"], "state");
+            assert_eq!(frame(&mut socket).await, stats_frame());
             let old_sender = active.sender().unwrap();
             socket.close(None).await.unwrap();
 
@@ -243,6 +281,7 @@ mod tests {
             assert!(old_sender.is_closed());
             assert_eq!(frame(&mut next).await, hello);
             assert_eq!(frame(&mut next).await["t"], "state");
+            assert_eq!(frame(&mut next).await, stats_frame());
             next.send(Message::text("reply")).await.unwrap();
             assert_eq!(received.recv().await.as_deref(), Some("reply"));
             drop(tx);

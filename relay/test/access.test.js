@@ -27,7 +27,7 @@ for (const [name, token] of [['未配置', undefined], ['配置后令牌不匹�
       assert.equal(res.status, 200);
       assert.match(await res.text(), /<body><\/body>/);
     }
-    for (const route of ['/status', '/notes', '/push-update', '/release']) {
+    for (const route of ['/status', '/rankings', '/notes', '/push-update', '/release']) {
       assert.equal((await fetch(base + route, { headers })).status, 401, route);
     }
     const socket = await open(t, base, headers);

@@ -10,7 +10,7 @@ pub struct Companion {
     /// 下次启动自动加入 `room`，**默认是关的**：新装不替用户选房间，只保持在线；
     /// 用户自己填了房间并勾选后，才会在启动时自动进那一间。房间码为空时始终只在线。
     pub auto_join: bool,
-    /// 自己本机的身份，首次保存时生成，之后不变。
+    /// 自己本机的身份，首次启动时生成并保存，之后不变。
     pub id: String,
     pub addr: String,
     /// 记住的房间码（右键菜单「房间」子菜单输入框）。点「退出房间」不清空，方便再点回去。
@@ -46,21 +46,29 @@ impl Companion {
     }
 
     pub(super) fn load(path: &Path) -> Self {
-        match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .and_then(Self::decode)
-                .unwrap_or_else(|error| {
+        let config = match fs::read(path) {
+            Ok(bytes) => match serde_json::from_slice(&bytes).and_then(Self::decode) {
+                Ok(config) => config,
+                Err(error) => {
                     eprintln!("failed to read companion settings: {error}");
-                    Self::default()
-                }),
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    eprintln!("failed to open companion settings: {error}");
+                    return Self::default().normalized();
                 }
-                Self::default()
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(error) => {
+                eprintln!("failed to open companion settings: {error}");
+                return Self::default().normalized();
+            }
+        };
+        // 不进房也需要固定身份，否则重启后同一台电脑会在日榜上重复出现。
+        let fresh = config.id.is_empty();
+        let config = config.normalized();
+        if fresh {
+            if let Err(error) = save(path, &config) {
+                eprintln!("failed to save companion identity: {error}");
             }
         }
-        .normalized()
+        config
     }
 
     fn normalized(mut self) -> Self {
@@ -103,27 +111,23 @@ impl Hub {
         change(&mut next);
         let next = next.normalized();
         next.valid()?;
-        self.save(&next)?;
+        save(&self.path, &next)?;
         *draft = next.clone();
         Ok(next)
     }
+}
 
-    /// 落盘。**调用方负责提供配置内容**：这个函数绝不自己加 config 锁——
-    /// 之前它内部再 lock 一次，而调用方已经持锁，std::sync::Mutex 不可重入，直接死锁。
-    fn save(&self, config: &Companion) -> Result<(), String> {
-        if let Some(directory) = self.path.parent() {
-            fs::create_dir_all(directory).map_err(|error| error.to_string())?;
-        }
-        let temp = self
-            .path
-            .with_extension(format!("{}.tmp", std::process::id()));
-        let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
-        if let Err(error) = fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, &self.path)) {
-            let _ = fs::remove_file(&temp);
-            return Err(error.to_string());
-        }
-        Ok(())
+fn save(path: &Path, config: &Companion) -> Result<(), String> {
+    if let Some(directory) = path.parent() {
+        fs::create_dir_all(directory).map_err(|error| error.to_string())?;
     }
+    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(config).map_err(|error| error.to_string())?;
+    if let Err(error) = fs::write(&temp, bytes).and_then(|_| fs::rename(&temp, path)) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -136,6 +140,18 @@ mod tests {
         let path = dir.path().join("companion.json");
         let hub = Hub::new(path, Companion::default(), || "default".into());
         (dir, hub)
+    }
+
+    #[test]
+    fn lobby_identity_survives_restarts_without_replacing_unreadable_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("companion.json");
+        let first = Companion::load(&path);
+        assert!(!first.auto_join && !first.id.is_empty());
+        assert_eq!(first.id, Companion::load(&path).id);
+        fs::write(&path, b"{").unwrap();
+        let _ = Companion::load(&path);
+        assert_eq!(fs::read(path).unwrap(), b"{");
     }
 
     #[test]
@@ -218,7 +234,7 @@ mod tests {
             ..Companion::default()
         };
         let _guard = hub.config.lock().unwrap();
-        hub.save(&next).expect("save should succeed");
+        save(&hub.path, &next).expect("save should succeed");
         drop(_guard);
         let stored = std::fs::read_to_string(&hub.path).expect("config written");
         assert!(stored.contains("regression"));

@@ -123,6 +123,22 @@ struct Totals {
     file: StatsFile,
     scheduled: bool,
     dirty: bool,
+    last_report_day: Option<NaiveDate>,
+}
+
+impl Totals {
+    fn reports(&mut self, date: NaiveDate) -> Vec<InputStats> {
+        // 连续运行跨过午夜时，先补齐上次采样后到零点前的输入。
+        // 这个标记只在内存里，首次连接不会扫描或发送历史日期。
+        let mut reports = Vec::with_capacity(2);
+        if let Some(previous) = self.last_report_day.replace(date) {
+            if previous.succ_opt() == Some(date) {
+                reports.push(self.file.summary(previous));
+            }
+        }
+        reports.push(self.file.summary(date));
+        reports
+    }
 }
 
 struct Stats {
@@ -231,7 +247,15 @@ pub(crate) fn flush(app: &AppHandle) {
     }
 }
 
-pub(crate) fn today(app: &AppHandle) -> Option<InputStats> {
+pub(crate) fn reports(app: &AppHandle) -> Vec<InputStats> {
+    let Some(stats) = app.try_state::<Stats>() else {
+        return Vec::new();
+    };
+    let mut totals = stats.totals.lock().unwrap();
+    totals.reports(Local::now().date_naive())
+}
+
+fn today(app: &AppHandle) -> Option<InputStats> {
     let stats = app.try_state::<Stats>()?;
     let totals = stats.totals.lock().unwrap();
     Some(totals.file.summary(Local::now().date_naive()))
@@ -345,6 +369,27 @@ mod tests {
         assert_eq!(data, serde_json::to_value(live).unwrap());
         assert_eq!(data["days"]["2027-01-01"]["perKey"]["Space"], 1);
         assert_eq!(data["days"]["2026-12-31"]["keysByHour"][23], 1);
+    }
+
+    #[test]
+    fn rollover_sends_the_last_partial_interval_once_and_never_backfills_history() {
+        let mut totals = Totals::default();
+        let night = time("2026-12-31 23:59");
+        let morning = time("2027-01-01 00:00");
+        totals.file.add(night, Sample::Scroll);
+        assert_eq!(totals.reports(night.date()).len(), 1);
+        totals.file.add(night, Sample::Scroll);
+        totals.file.add(morning, Sample::Click(MouseButton::Right));
+        let reports = totals.reports(morning.date());
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[0].date, "2026-12-31");
+        assert_eq!(reports[0].scrolls, 2);
+        assert_eq!(reports[1].date, "2027-01-01");
+        assert_eq!(reports[1].clicks, 1);
+        assert_eq!(totals.reports(morning.date()).len(), 1);
+        assert_eq!(totals.reports(morning.date() + Days::new(2)).len(), 1);
+        totals.last_report_day = None;
+        assert_eq!(totals.reports(morning.date()).len(), 1);
     }
 
     #[test]
