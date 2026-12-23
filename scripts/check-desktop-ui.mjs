@@ -1705,8 +1705,16 @@ async function runTests(port, baseUrl) {
       await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor: 1, mobile: false });
       const layout = await evalJson(`
         const grid = document.querySelector('.stats-today');
-        return { columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length, fits: grid.scrollWidth <= grid.clientWidth };
+        const stats = document.querySelector('#stats');
+        const rect = stats.getBoundingClientRect();
+        return {
+          columns: getComputedStyle(grid).gridTemplateColumns.split(' ').length,
+          fits: grid.scrollWidth <= grid.clientWidth,
+          first: stats === document.querySelector('#settings-fields > section'),
+          inView: rect.top >= 0 && rect.bottom <= innerHeight,
+        };
       `);
+      assert(layout.first && layout.inView, 'Today’s statistics should appear at the top of settings at ' + width);
       assert(layout.fits && layout.columns === (width === 340 ? 2 : 4), 'Incorrect statistics layout at ' + width);
     }
     results.push('desktop-local-input-stats');
