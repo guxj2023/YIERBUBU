@@ -13,7 +13,8 @@ export const EARPODS_TAKE_OFF_MS = 3_333;
 export type HeadphonePhase = 'off' | 'puttingOn' | 'wearing' | 'takingOff';
 
 export type PendingAfterTakeOff =
-  | { readonly kind: 'idle'; readonly idleKind: IdleKind; readonly manual: boolean }
+  // ms/elapsed 只在对端窗口排队时带：远端动作的时长/进度跟着一起等，摘完耳机后原样交回。
+  | { readonly kind: 'idle'; readonly idleKind: IdleKind; readonly manual: boolean; readonly ms?: number; readonly elapsed?: number }
   | { readonly kind: 'restReminder' }
   | { readonly kind: 'characterSwitch' }
   | { readonly kind: 'exit' };
@@ -165,6 +166,20 @@ export class HeadphoneController {
       return true;
     }
     return false;
+  }
+
+  // 对方窗口首帧直接到位：不走戴/摘过渡。型号和配色必须同时落到 active 上，
+  // 否则 frameState() 会继续按旧型号（默认 Max）绘制。
+  snapTo(enabled: boolean, model: HeadphoneModel, color: OverEarColor | null): void {
+    this.desired = enabled;
+    this.configuredModel = model;
+    this.configuredColor = color;
+    this.activeModel = model;
+    this.activeColor = color;
+    this.phase = enabled ? 'wearing' : 'off';
+    this.progress = enabled ? 1 : 0;
+    this.pending = null;
+    this.pausedForBlocker = false;
   }
 
   // 切换到外部矢量角色包等场景时重置过渡态。

@@ -168,6 +168,8 @@ function installPetMock(pack, mac = false) {
   const emit = (name, payload) => handlers[name]({ payload });
   const confirmations = [];
   const monitors = [];
+  const animCalls = [];
+  let companionIdle;
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
     core: { async invoke(command, args) {
@@ -176,6 +178,8 @@ function installPetMock(pack, mac = false) {
         codex: { active: 0, pending: 0 }, claude: { active: 0, pending: 0 }, notice: null,
       };
       if (command === 'set_music_monitor') monitors.push(args);
+      if (command === 'send_companion_anim') animCalls.push(args);
+      if (command === 'set_companion_idle') companionIdle = args.elapsedMs;
       if (command === 'get_pet_settings') {
         await startup;
         return { preferences: prefs, sceneTop: 50, musicAvailable: true, lowPowerMode: mac ? false : undefined,
@@ -1057,6 +1061,15 @@ function installPetMock(pack, mac = false) {
       tick(2000);
       wearing('一二');
 
+      // 对方右键菜单触发的动作（peer-action）：主窗按本机触发演，并广播 anim 给对方。
+      animCalls.length = 0;
+      emit('peer-action', { kind: 'headStack', ms: null });
+      check(label().includes('叠叠乐'), 'Peer action did not start head stack');
+      check(animCalls.some((call) => call.kind === 'headStack' && call.on === true && call.ms === 4400),
+        'Peer action did not broadcast the head stack anim');
+      tick(12000);
+      wearing('一二');
+
       // A new menu choice waits for the entire exit, including the return to the wall.
       emit('pet-interact', 'headStack');
       tick(800);
@@ -1218,6 +1231,7 @@ function installPetMock(pack, mac = false) {
       emit('pet-input', { kind: 'activity' });
       tick(126000);
       check(label().includes('打瞌睡'), 'Late-night sleep never started');
+      check(companionIdle === 0, 'Sleep did not reach the relay');
       for (const powerSaving of [false, true, false]) {
         emit('pet-preferences', { ...prefs, powerSaving });
         const start = frames;
@@ -1231,6 +1245,8 @@ function installPetMock(pack, mac = false) {
       requestResult('aiCrazy');
       tick(450);
       check(label().includes('懊恼抓狂'), 'A sleeping pet missed the failure animation');
+      check(companionIdle === null, 'AI wake left the peer asleep');
+      check(animCalls.at(-1)?.kind === 'aiCrazy' && animCalls.at(-1).on, 'Peer missed the failure animation');
       canvas.dispatchEvent(new Event('pet-ai-stop'));
       tick(126000);
       check(label().includes('打瞌睡'), 'Late-night sleep did not resume');
@@ -1981,6 +1997,9 @@ async function runTests(port, baseUrl) {
     });
     results.push(mac ? 'desktop-main-macos-exposure' : 'desktop-main-headphone-lifecycle');
   }
+  const { checkCompanionUI } = await import('./companion-ui.mjs');
+  await checkCompanionUI(withPage, port, baseUrl);
+  results.push('desktop-peer-window-upstream-features');
   return results;
 }
 

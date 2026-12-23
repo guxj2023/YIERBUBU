@@ -5,6 +5,8 @@ import type { VectorPackData } from './characters/vector/schema';
 import type { KeyboardLayout } from './keyboard';
 
 interface PetWindow {
+  /** 窗口标签。陪伴模式下每个对端一个窗口，形如 peer-<id>。 */
+  label: string;
   listen<T>(event: string, callback: (event: { payload: T }) => void): Promise<() => void>;
 }
 
@@ -120,6 +122,17 @@ export interface PetSettings {
   lowPowerMode?: boolean;
   overFullscreen?: boolean;
   linuxInput?: LinuxInputStatus;
+}
+
+/** 宿主启动时读到的低功耗状态；监听可能先于引擎创建到达。 */
+export interface LowPowerState {
+  value?: boolean;
+  seen: boolean;
+}
+
+export interface StartupState {
+  settings: PetSettings | null;
+  lowPower: LowPowerState;
 }
 
 export type ManualCheckResult =
