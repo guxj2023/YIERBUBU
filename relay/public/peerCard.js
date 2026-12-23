@@ -6,9 +6,12 @@ import {
   CHARACTERS, HATS, HEADPHONE_COLORS_BY_MODEL, HEADPHONE_MODELS, LAYOUTS, headphoneModelLabel, socketUrl,
 } from './shared.js';
 
+// 中继只允许同一 id 在线一次。不同工作台都从序号 1 开始，需要区分页签。
+const pageId = crypto.getRandomValues(new Uint32Array(2)).join('-');
+
 /**
  * 建一个虚拟用户。
- *   id            连接用的身份
+ *   kind          bot 或 mirror，保留中继识别虚拟用户的前缀
  *   list          卡片挂到哪个容器
  *   room          加入哪个房间（不猜默认值）
  *   extraHtml     加入后展开的区域（按钮组 / 镜像面板）
@@ -18,7 +21,8 @@ import {
  *   lockCharacter 角色 / 配列跟转发源走（镜像），不渲染两个下拉
  *   preHtml       加入前就显示的区域（镜像的「转发谁」）
  */
-export function createPeer({ id, list, room, extraHtml, prefix, seq, extraClass = '', lockCharacter = false, preHtml = '' }) {
+export function createPeer({ kind, list, room, extraHtml, prefix, seq, extraClass = '', lockCharacter = false, preHtml = '' }) {
+  const id = kind + '-' + pageId + '-' + seq;
   const el = document.createElement('div');
   el.className = ('bot ' + extraClass).trim();
   el.innerHTML =
@@ -45,7 +49,6 @@ export function createPeer({ id, list, room, extraHtml, prefix, seq, extraClass 
     preHtml +
     '<button class="join primary wide">加入房间</button>' +
     '<div class="bot-tests" hidden>' + extraHtml + '</div>';
-  list.querySelector('.empty')?.remove();
   list.appendChild(el);
 
   const q = (sel) => el.querySelector(sel);

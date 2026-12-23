@@ -1,14 +1,11 @@
-// 真实成员的卡片。房间是容器，这张卡片只是它的一格。
-// 虚拟用户走 peerCard.js —— 那张是带输入框和按钮的控制卡，两者都放进房间的同一个格子。
+// 房间、大厅和其他工作台的虚拟用户共用只读成员卡。
 
 import { clock, escapeHtml, headphoneModelLabel, human } from './shared.js';
 
 /** 事件类别在流水里的标签。 */
 const KIND_TEXT = { op: '键鼠', anim: '动作', touch: '手势', state: '状态' };
 
-function headHtml(m, data) {
-  const who = m.character === '布布' ? '布' : '一';
-  const avatarClass = m.character === '布布' ? 'bot-avatar bubu' : 'bot-avatar';
+function metaHtml(m) {
   // 配列号是客户端上报的（服务端只截长度不白名单），进 DOM 前转义。
   const layout = m.keyboardLayout ? escapeHtml(m.keyboardLayout) + '键 · ' : '';
   const hpModel = m.headphones?.on ? headphoneModelLabel(m.headphones.model) : '';
@@ -19,36 +16,7 @@ function headHtml(m, data) {
   const ip = m.ip
     ? '<span class="ip">' + escapeHtml(m.region ? m.region + ' ' + m.ip : m.ip) + '</span>'
     : '';
-  // 始终渲染 .member-now：有动作写动作名，没有就空着。头部高度必须恒定，
-  // 否则冻结流水时这一行出现/消失会把下面的滚动区顶上去，看着像自己跳了一下。
-  // 内置动作查 idleText 中文名；外部角色包动作 id 没有中文名，回退成「动作 xxx」。
-  const idle = m.idle ? escapeHtml((data.idleText || {})[m.idle.kind] || ('动作 ' + m.idle.kind)) : '';
-  const version = m.version ? '<span class="member-version" title="客户端版本">v' + escapeHtml(m.version) + '</span>' : '';
-  const note = noteOf(m, data);
-  const noteBadge = note
-    ? '<span class="member-note" data-note-id="' + escapeHtml(m.id) + '" title="备注：' + escapeHtml(note) + '">' + escapeHtml(note) + '</span>'
-    : '';
-  // 备注按钮始终在：点开弹窗编辑，保存后由 tester.js 统一写回中继。
-  const noteButton = m.id
-    ? '<button type="button" class="member-note-btn" data-note-id="' + escapeHtml(m.id) + '" title="给 ' + escapeHtml(m.id) + ' 写备注">' + (note ? '改备注' : '备注') + '</button>'
-    : '';
-  return '<span class="' + avatarClass + '">' + who + '</span>' +
-    '<div class="member-name"><span class="status-dot"></span>' +
-    '<span class="member-nick" title="' + escapeHtml(m.id || '') + '">' + escapeHtml(m.nickname) + '</span>' +
-    noteBadge + version + noteButton + '</div>' +
-    '<div class="member-meta">' + layout + hp + music + human(m.connectedMs) + ip + '</div>' +
-    '<div class="member-now">' + idle + '</div>';
-}
-
-/** 管理员给这个 id 写的备注；没有或旧快照不带 notes 时返回空串。 */
-export function noteOf(m, data) {
-  const note = data?.notes && typeof data.notes === 'object' ? data.notes[m?.id]?.note : '';
-  return typeof note === 'string' ? note : '';
-}
-
-/** 卡片签名：成员字段 + 备注不在 member 里（随快照的 notes 表下发），要并进来，否则改完备注头部不重画。 */
-export function memberSignature(m, data) {
-  return JSON.stringify(m) + '\n' + noteOf(m, data);
+  return layout + hp + music + human(m.connectedMs) + ip;
 }
 
 const HAT_LABELS = {
@@ -136,68 +104,84 @@ function opsHtml(m) {
     : '<div class="empty">还没有事件</div>';
 }
 
-/** 整张卡。只在建卡时用一次。 */
-export function renderMember(m, data) {
-  const prefs = prefsHtml(m);
-  return '<div class="member">' +
-    '<div class="member-head">' + headHtml(m, data) + '</div>' +
-    '<details class="member-prefs"' + (prefs ? '' : ' hidden') + '>' +
-    '<summary>偏好设置</summary><div class="member-prefs-body">' + prefs + '</div></details>' +
-    '<div class="member-ops">' + opsHtml(m) + '</div>' +
-    '</div>';
-}
-
-/** 卡片插进 DOM 之后调一次：打开就看到最新那条。 */
-export function stickToEnd(card) {
-  const ops = card.querySelector('.member-ops');
-  if (ops) ops.scrollTop = ops.scrollHeight;
-}
-
-/** 是否贴着底部（留 2px 容差，小数高度取整会差一点）。 */
-function atBottom(ops) {
-  return ops.scrollTop + ops.clientHeight >= ops.scrollHeight - 2;
-}
-
-
-/**
- * 原地更新一张已经建好的卡。
- *
- * 不能整张 innerHTML 重画：`.member-ops` 会被换成新节点，用户正拖着的滚动条
- * 当场销毁、scrollTop 归零 —— 表现就是「滚一下就被弹回顶部」。
- *
- * 拆两层：头部随便换；流水只换 `.member-ops` 的子节点，元素本身不动，
- * 滚动条也就一直在。新事件追加在底部，已读内容的位置不会变。
- *
- * 跟随规则：更新前贴着底部就跟到底（看最新），滚在中间就不动（读历史）。
- *
- * `data` 只为 idleText（动作中文名随中继走，不在前端写死）。
- */
-export function updateMember(card, m, data) {
-  const head = card.querySelector('.member-head');
-  const ops = card.querySelector('.member-ops');
-  if (!head || !ops) {
-    // 结构对不上（旧缓存页 / 手改过的 DOM），退回整张重画。
-    card.innerHTML = renderMember(m, data);
-    stickToEnd(card);
-    return;
+// 成员在场期间保留按钮和流水容器。按下与松开鼠标之间替换按钮会丢失 click。
+function createMemberCard(container, id) {
+  const el = document.getElementById('tpl-member').content.firstElementChild.cloneNode(true);
+  const q = selector => el.querySelector(selector);
+  const nick = q('.member-nick');
+  const badge = q('.member-note');
+  const edit = q('.member-note-btn');
+  const version = q('.member-version');
+  const meta = q('.member-meta');
+  const now = q('.member-now');
+  const prefs = q('.member-prefs');
+  const ops = q('.member-ops');
+  nick.title = id;
+  edit.hidden = !id;
+  if (id) {
+    badge.dataset.noteId = edit.dataset.noteId = id;
+    edit.title = '给 ' + id + ' 写备注';
   }
+  container.appendChild(el);
 
-  const signature = memberSignature(m, data);
-  if (card.dataset.signature === signature) return;
-  card.dataset.signature = signature;
-  head.innerHTML = headHtml(m, data);
-  // 偏好设置是 <details>，只换内容不换元素，展开状态不会每帧被收起。
-  const prefs = card.querySelector('.member-prefs');
-  if (prefs) {
-    const html = prefsHtml(m);
-    const body = prefs.querySelector('.member-prefs-body');
-    if (body) body.innerHTML = html;
-    prefs.hidden = !html;
+  let lastMeta, lastPreferences, lastEvents;
+  function update(m, data) {
+    if (nick.textContent !== m.nickname) nick.textContent = m.nickname;
+    const note = id && data.notes?.[id]?.note || '';
+    if (badge.textContent !== note) {
+      badge.textContent = note;
+      badge.title = '备注：' + note;
+      badge.hidden = !note;
+      edit.textContent = note ? '改备注' : '备注';
+    }
+    const label = m.version ? 'v' + m.version : '';
+    if (version.textContent !== label) {
+      version.textContent = label;
+      version.hidden = !label;
+    }
+    const html = metaHtml(m);
+    if (lastMeta !== html) {
+      meta.innerHTML = html;
+      lastMeta = html;
+    }
+    const idle = m.idle ? data.idleText?.[m.idle.kind] || ('动作 ' + m.idle.kind) : '';
+    if (now.textContent !== idle) now.textContent = idle;
+
+    const preferences = JSON.stringify(m.preferences);
+    if (preferences !== lastPreferences) {
+      const content = prefsHtml(m);
+      q('.member-prefs-body').innerHTML = content;
+      prefs.hidden = !content;
+      lastPreferences = preferences;
+    }
+
+    const events = JSON.stringify(m.events || []);
+    if (events === lastEvents) return;
+    // 首次展示或原本贴底才跟到最新，保留用户阅读历史的位置。
+    const stick = !lastEvents || ops.scrollTop + ops.clientHeight >= ops.scrollHeight - 2;
+    ops.innerHTML = opsHtml(m);
+    if (stick) ops.scrollTop = ops.scrollHeight;
+    lastEvents = events;
   }
-
-  // 必须在换内容**之前**判断：换完 scrollHeight 就变了，贴底状态会失真。
-  const stick = atBottom(ops);
-  ops.innerHTML = opsHtml(m);
-  if (stick) ops.scrollTop = ops.scrollHeight;
+  return { el, update };
 }
 
+export function syncMemberCards(cards, container, members, data) {
+  const seen = new Set();
+  for (const [index, member] of members.entries()) {
+    // 旧客户端可能没有 id。用数字作临时键，和真实的字符串 id 分开。
+    const key = member.id || index;
+    seen.add(key);
+    let card = cards.get(key);
+    if (!card) {
+      card = createMemberCard(container, member.id);
+      cards.set(key, card);
+    }
+    card.update(member, data);
+  }
+  for (const [key, card] of cards) {
+    if (seen.has(key)) continue;
+    card.el.remove();
+    cards.delete(key);
+  }
+}

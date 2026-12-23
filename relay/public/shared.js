@@ -70,6 +70,15 @@ export const LAYOUT_KEYS = {
   '108': [...MAIN_BLOCK, ...NAV_KEYS, ...NUMPAD_KEYS, ...MEDIA_KEYS],
 };
 
+// 部分 WebView 在确认候选词时已经结束组字，只有键码 229 仍标识这次按键属于输入法。
+export function trackComposition(root) {
+  let composing = false;
+  root.addEventListener('compositionstart', () => { composing = true; });
+  root.addEventListener('compositionend', () => { composing = false; });
+  root.addEventListener('focusout', () => { composing = false; });
+  return event => composing || event?.isComposing || event?.keyCode === 229;
+}
+
 export function human(ms) {
   const s = Math.floor(ms / 1000);
   if (s < 60) return s + ' 秒';
