@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <title>登录 · 桌宠中继</title>
+  <link rel="icon" href="/app-icon.png">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <img src="/app-icon.png" width="64" height="64" alt="">
+    <h1>登录桌宠中继</h1>
+    <form id="login" method="post">
+      <input type="hidden" autocomplete="username" value="admin">
+      <label for="password">工作台密码</label>
+      <div class="login-input">
+        <input id="password" type="password" autocomplete="current-password" maxlength="256" required autofocus aria-describedby="feedback">
+        <button id="toggle" type="button" class="quiet" aria-controls="password" aria-pressed="false">显示</button>
+      </div>
+      <p id="feedback" role="alert"></p>
+      <button id="submit" type="submit" class="primary" disabled>登录</button>
+    </form>
+  </main>
+</body>
+</html>

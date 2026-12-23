@@ -3,7 +3,14 @@
   "version": "0.4.2",
   "private": true,
   "description": "YIERBUBU 陪伴模式的 WebSocket 中继：按房间转发帧，附状态页与虚拟用户测试入口",
+  "main": "src/server.js",
   "scripts": {
+    "start": "node src/server.js",
+    "start:admin": "node src/server.js --require-admin",
+    "password": "node scripts/password.js",
+    "bundle": "node scripts/bundle.js",
+    "admin:digest": "node scripts/admin.js digest",
+    "check:admin": "node scripts/admin.js check",
     "test": "node --test test/*.test.js"
   },
   "engines": {
