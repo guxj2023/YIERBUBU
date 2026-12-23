@@ -24,6 +24,7 @@ import { createVectorPackRuntime, type VectorPackRuntime } from './characters/ve
 import { fishingFrameMs } from './fishing';
 import { fishingEnterMs, fishingHandoff } from './fishingChairMotion';
 import { mix, smoothStep } from './drawUtils';
+import { drawHat, hatEdgeY, hatMatrix, isHat, type HatId } from './hat';
 import {
   bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
   isLateNight, shortIdleCooldownMs, teaDurationMs, shortIdleMaxMs, shortIdleMinMs, shortIdleTriggerChance, type DeskIdlePose,
@@ -56,7 +57,7 @@ import {
   drawRestReminderButton, drawRestReminderTitle, positionRestReminderButton, restReminderButtonDelayMs,
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
-import { headphonePreference, type SavedAccessoryState } from './accessories';
+import { BUILTIN_HAT_ID, accessoryStorageKey, headphonePreference, type SavedAccessoryState } from './accessories';
 import { aiAnimations, isAiAction, isTeamAction, resolveAiAction, type AiAction } from './aiMotion';
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
 import { MusicMotion, musicPose } from './musicMotion';
@@ -298,6 +299,19 @@ function approach(value: number, target: number, blend: number, tolerance: numbe
   return Math.abs(next - target) < tolerance ? target : next;
 }
 
+/** 当前生效的帽子：内置帽子已接入配饰表（builtin:hat），没有记录时回退到旧 preferences.hat。 */
+function resolveHatPreference(
+  prefs: Pick<PetPreferences, 'hat' | 'accessories'>,
+  states: Record<string, SavedAccessoryState>,
+): HatId {
+  const saved = states[accessoryStorageKey('builtin', '', BUILTIN_HAT_ID)];
+  if (saved) {
+    if (!saved.enabled) return 'none';
+    return isHat(saved.variant) && saved.variant !== 'none' ? saved.variant : 'huangdi';
+  }
+  return isHat(prefs.hat) ? prefs.hat : 'none';
+}
+
 async function startBearScene(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
@@ -373,6 +387,8 @@ async function startBearScene(
     keyboardLayout: initialLayout,
   };
   let character = syncCharacter();
+  /** 头顶的帽子。内置角色专属，外部角色包不戴帽。 */
+  let hat: HatId = 'none';
   const runtimeHost = new CharacterRuntimeHost(createBuiltinPackRuntime(), legacyCharacterToRef(character).memberId);
   const actionRegistry = new ActionRegistry(runtimeHost.runtime, runtimeHost.memberId);
   let activeVectorRuntime: VectorPackRuntime | null = null;
@@ -531,7 +547,8 @@ async function startBearScene(
         startupSelectionVersion = settings.selectionVersion ?? 1;
       }
       projectionEnabled = settings.preferences.keyProjection;
-      accessoryStates = settings.preferences.accessories ?? {};
+      accessoryStates = { ...(settings.preferences.accessories ?? {}) };
+      hat = resolveHatPreference(settings.preferences, accessoryStates);
       startupHeadphones = headphonePreference(accessoryStates, settings.preferences.headphones);
       restPreferences = settings.preferences.restReminder ?? defaultRestReminder;
       workstation.devicesFacePet = settings.preferences.devicesFacePet;
@@ -1149,7 +1166,48 @@ async function startBearScene(
     ctx.clearRect(0, -sceneTop, scene.width, scene.height + sceneTop);
   }
 
+  /** 帽子在画面里露出多少（0~1）。用来判断这一帧要不要画。 */
+  function visibleHatRatio(anchor: DOMMatrix, which: HatId): number {
+    const top = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'top'))).y;
+    const bottom = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'bottom'))).y;
+    const height = bottom - top;
+    if (height <= 0 || !Number.isFinite(height)) return 1;
+    const visible = Math.min(bottom, canvas.height) - Math.max(top, 0);
+    return Math.max(0, visible) / height;
+  }
+
+  /** 当前帧头部区域对应的帽子变换（头部局部 → 画布像素）。 */
+  let hatAnchor: DOMMatrix | null = null;
+  /** 帽子的连续 yaw：-1 朝左 3/4、0 正面、+1 朝右 3/4。 */
+  let hatYaw = -1;
+
+  function captureHatAnchor(): void {
+    if (hat === 'none' || activeVectorRuntime) return;
+    const head = hitRegions.find((region) => region.id === 'head');
+    if (!head) return;
+    const space = head.hatSpace ?? head;
+    hatAnchor = hatMatrix(space.transform, space.path);
+  }
+
   function drawFrame(): void {
+    hatAnchor = null;
+    hatYaw = -1;
+    try {
+      drawFrameBody();
+    } finally {
+      const anchor = hatAnchor as DOMMatrix | null;
+      const shown = anchor ? visibleHatRatio(anchor, hat) : 0;
+      if (anchor && hat !== 'none' && shown >= 0.5) {
+        ctx.save();
+        // hatAnchor 已经是「头部局部 → 画布像素」的完整矩阵，必须从单位矩阵起步。
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        drawHat(ctx, anchor, hat, hatYaw);
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawFrameBody(): void {
     const now = performance.now();
     holdUntil = 0;
     if (frameBuffer) ctx.reset?.();
@@ -1184,6 +1242,7 @@ async function startBearScene(
         ? overrides.transition.fromMemberId : runtimeHost.memberId),
       partnerAccessories: overrides.transition?.kind === 'handoff'
         ? memberAccessories(overrides.transition.toMemberId) : null,
+      hat,
       ...overrides,
     });
 
@@ -1297,6 +1356,8 @@ async function startBearScene(
     if (headphones.isTransitioning()) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame());
+      // 戴/摘耳机过渡帧也是真实的头部命中区，帽子继续跟着头走，避免过渡期间帽子消失。
+      captureHatAnchor();
       return;
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
@@ -1318,11 +1379,13 @@ async function startBearScene(
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, cheekPinch }));
+      captureHatAnchor();
       return;
     }
     fishingFrameVisible = amount >= fishingHandoff;
     if (deskIdle?.kind === 'makeup') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle }));
+      captureHatAnchor();
       return;
     }
     if (deskIdle?.kind === 'cheekRub') {
@@ -1333,6 +1396,7 @@ async function startBearScene(
       const offset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
         : exit ? restReminderSceneOffset * (1 - smoothStep(exit.elapsed / exit.duration)) : 0;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, sceneOffsetY: offset }));
+      captureHatAnchor();
       if (reminder?.phase === 'rubbing' && activeIdle) {
         drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
         if (reminder.respondBy !== null) {
@@ -1347,6 +1411,7 @@ async function startBearScene(
     if (deskIdle?.kind === 'stretch') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, sweat: sweatMotion, deskIdle }));
       if (!deskIdle.pose.artwork) drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      captureHatAnchor();
       return;
     }
     if (!fishing || amount === 0) {
@@ -1360,6 +1425,12 @@ async function startBearScene(
       wantsMusicFrame = canSway && (music.active || pose !== undefined);
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, cleanFrame: true, music: pose }));
       drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      captureHatAnchor();
+      // 打字转头是连续的：turn 0 = 朝左 3/4，0.5 = 正面，1 = 朝右 3/4。
+      const faceTurn = deskIdle || headRub.amount > 0
+        ? 0
+        : Math.max(0, Math.min(1, typingGaze.x / 20));
+      hatYaw = 2 * faceTurn - 1;
       return;
     }
 
@@ -1367,8 +1438,16 @@ async function startBearScene(
       sweat: sweatMotion,
       fishing: { amount, elapsedMs: fishing.elapsedMs, exiting: idleExit?.kind === 'fishing' },
     }));
+    captureHatAnchor();
     if (!fishingFrameVisible) {
       drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+      const faceTurn = headRub.amount > 0 ? 0 : Math.max(0, Math.min(1, typingGaze.x / 20));
+      hatYaw = 2 * faceTurn - 1;
+    } else {
+      // 摸鱼原画是正脸朝观众（只把脑袋顺时针歪了约 7°），帽子必须用正面 yaw=0，
+      // 否则 3/4 朝左的帽檐会和正脸打架：前旒偏左、右侧露出后旒，看着像帽子扭向一边。
+      // 歪头角度由 fishingHatSpace 的旋转负责，这里只管朝向。
+      hatYaw = 0;
     }
   }
 
@@ -1485,7 +1564,10 @@ async function startBearScene(
   }
 
   function applyAccessoryPreferences(prefs: PetPreferences): void {
-    accessoryStates = prefs.accessories ?? {};
+    accessoryStates = { ...(prefs.accessories ?? {}) };
+    const nextHat = resolveHatPreference(prefs, accessoryStates);
+    const hatChanged = nextHat !== hat;
+    if (hatChanged) hat = nextHat;
     const { enabled, color, model } = headphonePreference(accessoryStates, prefs.headphones);
     const colorChanged = headphones.configuredColor !== color;
     const modelChanged = headphones.configuredModel !== model;
@@ -1493,7 +1575,7 @@ async function startBearScene(
     headphones.configuredColor = color;
     if (enabled !== headphones.desired || (enabled && modelChanged)) {
       setHeadphonesEnabled(enabled);
-    } else if (colorChanged || activeVectorRuntime) {
+    } else if (colorChanged || activeVectorRuntime || hatChanged) {
       render();
     }
   }

@@ -35,6 +35,8 @@ export interface PetPreferences {
   keyboardLayout: KeyboardLayout;
   updateMode: UpdateMode;
   restReminder: RestReminderPreferences;
+  /** 帽子 ID。白名单在 hat.ts，这里只保证类型。 */
+  hat: string;
 }
 
 export interface AccessoryPreferenceChange {

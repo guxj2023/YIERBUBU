@@ -14,6 +14,7 @@ import { drawOverEarTransitionFrame, drawEarPodsTransitionFrame } from '../../he
 import { drawHeadStackFrame } from '../../headStack';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from '../../fishing';
 import { fishingChairMotion, fishingEnterMs, fishingHandoff } from '../../fishingChairMotion';
+import { isHat, type HatId } from '../../hat';
 import type { DeskIdlePose } from '../../idleActions';
 import { drawMakeupFrame } from '../../makeup';
 import { drawStretchFrame } from '../../stretch';
@@ -42,7 +43,7 @@ function headHitAreaToRegions(area: HeadHitArea | null | undefined): readonly Hi
   if (area.cheek) {
     regions.push({ id: 'cheek', path: area.cheek, transform: area.transform });
   }
-  regions.push({ id: 'head', path: area.path, transform: area.transform });
+  regions.push({ id: 'head', path: area.path, transform: area.transform, hatSpace: area.hatSpace });
   return regions;
 }
 
@@ -76,7 +77,8 @@ export function createBuiltinPackRuntime(): PackRuntime {
         return [];
       }
       if (frame.transition.kind === 'entrance') {
-        drawEntrance(ctx, Math.min(frame.transition.elapsedMs, entranceMs), character, workstation);
+        const hat: HatId = isHat(frame.hat) ? frame.hat : 'none';
+        drawEntrance(ctx, Math.min(frame.transition.elapsedMs, entranceMs), character, workstation, hat);
         return [];
       }
       const from = builtinMemberToLegacyCharacter(frame.transition.fromMemberId);
