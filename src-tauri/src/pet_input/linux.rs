@@ -219,6 +219,9 @@ impl XInputConnection {
                                 mouse_activity = true;
                                 if let Some(button) = mouse_button(raw.detail) {
                                     PetAction::MouseButton { button, down: true }.emit(app);
+                                } else if (4..=7).contains(&raw.detail) {
+                                    // X11 maps vertical and horizontal wheel steps to buttons 4–7.
+                                    super::stats::record(app, super::stats::Sample::Scroll);
                                 }
                             }
                             xinput2::XI_RawButtonRelease => {

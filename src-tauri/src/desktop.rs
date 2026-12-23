@@ -2176,6 +2176,8 @@ pub fn prepare_for_update_exit(app: &AppHandle) {
     if let Some(input) = app.try_state::<crate::pet_input::linux::PetInput>() {
         input.stop();
     }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    crate::pet_input::stats::flush(app);
     flush_settings(app);
 }
 

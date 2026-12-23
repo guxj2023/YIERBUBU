@@ -157,6 +157,14 @@ export interface UpdatePromptState {
 export type MacosInputStatus = 'running' | 'paused' | 'needsPermission' | 'unavailable' | 'unsupported';
 export type LinuxInputStatus = 'running' | 'wayland' | 'unavailable';
 
+export interface InputStats {
+  date: string;
+  keys: number;
+  clicks: number;
+  scrolls: number;
+  mousePx: number;
+}
+
 declare global {
   interface Window {
     __TAURI__?: {

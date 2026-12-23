@@ -1,5 +1,6 @@
 import './settings.css';
 import { loadAiSettings } from './aiSettings';
+import { startStatsPanel } from './statsPanel';
 import {
   accessoryStorageKey,
   type SavedAccessoryState,
@@ -628,6 +629,7 @@ async function loadSettings(): Promise<void> {
     if (EXTERNAL_PACK_SETTINGS_ENABLED) await refreshInstalledPacks();
     fields.disabled = false;
     void loadAiSettings();
+    startStatsPanel();
   } catch (error) {
     showError('读取设置失败。', error);
   }

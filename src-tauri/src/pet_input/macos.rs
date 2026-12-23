@@ -16,7 +16,7 @@ use objc2_core_graphics::{
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use super::{MouseButton, PetAction};
+use super::{stats, MouseButton, PetAction};
 use crate::desktop::Desktop;
 
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
@@ -325,6 +325,9 @@ impl CallbackState {
                 self.flush_mouse(Instant::now());
                 if let Some(button) = mouse_button(event_type, event) {
                     PetAction::MouseButton { button, down: true }.emit(&self.app);
+                } else {
+                    // 侧键没有对应的桌宠动作，和中键一样计入其他点击。
+                    stats::record(&self.app, stats::Sample::Click(MouseButton::Middle));
                 }
             }
             CGEventType::LeftMouseUp | CGEventType::RightMouseUp | CGEventType::OtherMouseUp => {
