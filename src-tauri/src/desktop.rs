@@ -127,6 +127,8 @@ impl Default for RestReminder {
 }
 
 const BUILTIN_AIRPODS_MAX_ID: &str = "airpodsMax";
+const EARPODS_MODEL_ID: &str = "earPods";
+const BEIHAI_BEAR_MODEL_ID: &str = "beihaiBear";
 const BUILTIN_HAT_ID: &str = "hat";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
@@ -220,6 +222,31 @@ impl Preferences {
             .get(&format!("builtin:{BUILTIN_HAT_ID}"))
             .map_or(self.hat, builtin_hat_from_accessory)
     }
+}
+
+/// 耳机偏好 → (是否戴上, 配色, 型号)，和前端 accessories.ts 的 headphonePreference 对齐：
+/// 总开关、型号和 Max 配色存在 `builtin:airpodsMax`，北海巨熊的颜色单独记在
+/// `builtin:beihaiBear`；未知型号回退到 BearPods Max。
+fn headphone_preference(prefs: &Preferences) -> (bool, String, String) {
+    let saved = prefs
+        .accessories
+        .get(&format!("builtin:{BUILTIN_AIRPODS_MAX_ID}"));
+    let model = saved
+        .and_then(|state| state.model.as_deref())
+        .filter(|model| {
+            matches!(*model, BUILTIN_AIRPODS_MAX_ID | EARPODS_MODEL_ID | BEIHAI_BEAR_MODEL_ID)
+        })
+        .unwrap_or(BUILTIN_AIRPODS_MAX_ID);
+    let on = saved.map(|state| state.enabled).unwrap_or(prefs.headphones);
+    let color = if model == BEIHAI_BEAR_MODEL_ID {
+        prefs
+            .accessories
+            .get(&format!("builtin:{BEIHAI_BEAR_MODEL_ID}"))
+            .and_then(|state| state.variant.clone())
+    } else {
+        saved.and_then(|state| state.variant.clone())
+    };
+    (on, color.unwrap_or_default(), model.to_owned())
 }
 
 /// 把帽子写入配饰表并同步旧 `hat` 字段；关闭时保留已选款式方便再次戴上。
@@ -620,6 +647,60 @@ impl Desktop {
         }
         Ok(())
     }
+
+    pub fn current_character(&self) -> Character {
+        self.file.lock().unwrap().saved.preferences.character
+    }
+
+    /// 当前角色选择（可能是外部角色包）。
+    pub fn current_selection(&self) -> CharacterSelection {
+        let file = self.file.lock().unwrap();
+        effective_saved_selection(&file.saved)
+    }
+
+    /// 当前键盘配列，转成协议里的字符串（"87" / "98" / "104" / "108"）。
+    pub fn keyboard_layout(&self) -> String {
+        match self.file.lock().unwrap().saved.preferences.keyboard_layout {
+            KeyboardLayout::Layout87 => "87".to_owned(),
+            KeyboardLayout::Layout98 => "98".to_owned(),
+            KeyboardLayout::Layout104 => "104".to_owned(),
+            KeyboardLayout::Layout108 => "108".to_owned(),
+        }
+    }
+
+    /// 当前帽子 ID，转成协议里的字符串。
+    pub fn hat(&self) -> String {
+        self.file
+            .lock()
+            .unwrap()
+            .saved
+            .preferences
+            .effective_hat()
+            .as_str()
+            .to_owned()
+    }
+
+    /// 客户端偏好快照：随 state 上报给中继工作台展示（中继只做字段白名单裁剪）。
+    pub fn preferences_json(&self) -> Option<serde_json::Value> {
+        let file = self.file.lock().unwrap();
+        serde_json::to_value(&file.saved.preferences).ok()
+    }
+
+    /// 当前耳机佩戴偏好（是否戴上 + 配色 + 型号），给陪伴协议当初始值。
+    /// 实际可见状态（待机/退场时会先摘下）由主窗耳机状态机通过
+    /// `set_companion_headphones` 上报，这里只在前端还没上报时兜底。
+    pub fn headphones(&self) -> (bool, String, String) {
+        let file = self.file.lock().unwrap();
+        headphone_preference(&file.saved.preferences)
+    }
+
+    /// 给对方窗口建窗用：宽高（按本机缩放）、置顶、桌宠当前是否可见。
+    pub(crate) fn peer_window_setup(&self) -> (f64, f64, bool, bool) {
+        let file = self.file.lock().unwrap();
+        let prefs = &file.saved.preferences;
+        let size = self.size(prefs.scale);
+        (size.width, size.height, prefs.always_on_top, pet_visible(self))
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -847,7 +928,9 @@ fn save_and_emit_preferences(
     let preferences = file.saved.preferences.clone();
     drop(file);
     app.emit("pet-preferences", preferences)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::net::broadcast_state(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -871,11 +954,20 @@ pub fn set_pet_preference(
                 return Ok(());
             }
             resize_window(&window, desktop.size(scale)).map_err(|error| error.to_string())?;
+            // 对方窗口的尺寸也是本机设置：主窗变了，旁边的也要跟着变。
+            crate::peer_windows::relayout_peers(&app);
+            // 窗口尺寸变更在部分平台上是异步生效的，立刻重排可能还读到旧尺寸，补一次。
+            let app_later = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                crate::peer_windows::relayout_peers(&app_later);
+            });
         }
         PreferenceChange::AlwaysOnTop(value) => {
             window
                 .set_always_on_top(value)
                 .map_err(|error| error.to_string())?;
+            crate::peer_windows::set_peers_always_on_top(&app, value);
             #[cfg(windows)]
             {
                 desktop.always_on_top.store(value, Ordering::Relaxed);
@@ -980,10 +1072,17 @@ pub fn set_pet_preference(
             | PreferenceChange::KeyboardLayout(_)
             | PreferenceChange::Hat(_)
     ) {
+        let preferences_json = serde_json::to_value(&preferences).unwrap_or_default();
         app.emit("pet-preferences", preferences)
             .map_err(|error| error.to_string())?;
+        crate::net::broadcast_peer_prefs(&app, preferences_json);
     }
-    saved.map_err(|error| error.to_string())
+    let result = saved.map_err(|error| error.to_string());
+    // 偏好变化后把最新 state（含 preferences）广播给中继工作台。
+    if result.is_ok() {
+        crate::net::broadcast_state(&app);
+    }
+    result
 }
 
 #[derive(Clone, Serialize)]
@@ -1353,7 +1452,15 @@ pub fn load_character_pack(
     desktop: State<'_, Desktop>,
     pack_id: String,
 ) -> Result<ValidatedPackPayload, PackError> {
-    require_window_label(&window, &["main"])?;
+    // 对方窗口也要能加载角色包来显示对端的自定义角色。
+    let label = window.label();
+    if label != "main" && !label.starts_with("peer-") {
+        return Err(PackError::single(
+            "ERR_UNAUTHORIZED_WINDOW",
+            "window",
+            format!("Window \"{label}\" is not permitted to invoke this command"),
+        ));
+    }
     desktop.pack_store.load_pack_data(&pack_id)
 }
 
@@ -1398,12 +1505,23 @@ pub fn set_character_selection(
     let _ = rebuild_linux_context_menu(&app, &desktop);
     let snapshot = CharacterSelectionSnapshot { selection, version, request_seq };
     let _ = app.emit("pet-character-selection", snapshot.clone());
+    // 换角色（包括外部角色包）要立刻广播给房间里的对端。
+    crate::net::broadcast_state(&app);
     Ok(snapshot)
 }
 
 #[tauri::command]
 pub fn start_pet_dragging(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口也能拖：整组一起走，拖哪个都一样。
+    let label = window.label().to_owned();
+    if label != "main" && !label.starts_with("peer-") {
+        return Ok(());
+    }
+    // 陪伴模式先试整组拖拽（主窗 + 对方窗口一起走）。不用系统的模态拖拽：
+    // 它会霸占消息循环，对方窗口的 set_position 排队到松手才执行，
+    // 看起来就是「主窗动、别人不动」。读不到光标位置时退回下面的单窗拖拽。
+    #[cfg(any(windows, target_os = "macos"))]
+    if crate::group_drag::begin_group_drag(&window) {
         return Ok(());
     }
     #[cfg(windows)]
@@ -1750,6 +1868,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     macos::sync(app.handle(), macos_input_paused);
     if let Ok(position) = window.outer_position() {
         remember_position(app.handle(), position);
+    }
+    // 陪伴模式要在 Desktop 状态建好之后才能起（net::setup 会读当前角色）。
+    if let Err(error) = crate::net::setup(app.handle()) {
+        eprintln!("failed to start companion mode: {error}");
     }
     crate::updater::schedule_startup_check(app.handle());
     Ok(())
@@ -2344,6 +2466,12 @@ fn set_visible(window: &WebviewWindow, desktop: &Desktop, visible: bool) -> taur
             *desktop.pending_suspend.lock().unwrap() = Some(handle);
         }
     }
+    // 对方窗口跟着主窗一起显隐，否则隐藏桌宠后它们还挂在桌面上。
+    crate::peer_windows::sync_peer_visibility(
+        window.app_handle(),
+        visible,
+        desktop.click_through.load(Ordering::Relaxed),
+    );
     sync_pass_through_hover(window.app_handle());
     let _ = window.emit("pet-input-enabled", desktop.input_enabled());
     if let Some(items) = desktop.tray_items.get() {
@@ -2514,6 +2642,8 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::EnablePassThrough | MenuAction::DisablePassThrough => {
                 let enabled = matches!(action, MenuAction::EnablePassThrough);
                 window.set_ignore_cursor_events(enabled)?;
+                // 对方窗口也要一起穿透 / 恢复可点，否则开着穿透还能点到对端窗口。
+                crate::peer_windows::set_peers_click_through(app, enabled);
                 #[cfg(windows)]
                 {
                     windows_topmost::ensure_tool_window_style(&window);
@@ -3625,6 +3755,16 @@ mod windows_topmost {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn pet_visible(_desktop: &Desktop) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pet_visible(desktop: &Desktop) -> bool {
+    desktop.visible.load(Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3678,6 +3818,40 @@ mod tests {
             let window_y = saved_y - top_pixels(height);
             assert_eq!(window_y + height, saved_y + height - pad);
         }
+    }
+
+    #[test]
+    fn headphone_preference_reads_model_and_beihai_color() {
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"beihaiBear","variant":"blue"},"builtin:beihaiBear":{"enabled":false,"variant":"bear-pink"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (true, "bear-pink".into(), "beihaiBear".into())
+        );
+
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"earPods"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(headphone_preference(&prefs), (true, String::new(), "earPods".into()));
+
+        let prefs: Preferences = serde_json::from_str(
+            r#"{"accessories":{"builtin:airpodsMax":{"enabled":true,"model":"bogus","variant":"orange"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (true, "orange".into(), "airpodsMax".into())
+        );
+
+        // 旧配置只有 headphones 开关：没戴耳机、默认 Max。
+        let prefs: Preferences = serde_json::from_str(r#"{"headphones":false}"#).unwrap();
+        assert_eq!(
+            headphone_preference(&prefs),
+            (false, String::new(), "airpodsMax".into())
+        );
     }
 
     #[test]

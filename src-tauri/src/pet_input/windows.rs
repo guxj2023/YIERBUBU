@@ -571,6 +571,17 @@ impl InputState {
     fn handle_mouse(&mut self, device: usize, mouse: RAWMOUSE) {
         let flags = u32::from(unsafe { mouse.Anonymous.Anonymous.usButtonFlags });
         let (dx, dy) = self.mouse_movement(device, &mouse);
+
+        // 精确操作：发给中继，它会同时转给对方桌宠和状态页。
+        // 鼠标键的按下/松开在 PetAction::emit 里统一上报，这里只补滚轮和移动。
+        if flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL) != 0 {
+            crate::net::note_mouse_scroll(&self.app);
+            self.send(PetAction::Scroll);
+        }
+        if dx != 0.0 || dy != 0.0 {
+            crate::net::note_mouse_move(&self.app, dx, dy);
+        }
+
         self.mouse_delta.0 += dx;
         self.mouse_delta.1 += dy;
 

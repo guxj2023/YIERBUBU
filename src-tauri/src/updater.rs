@@ -333,6 +333,14 @@ fn close_update_window(app: &AppHandle) {
     }
 }
 
+/// 候选版本是否比当前版本新（SemVer 核心比较；解析失败时退化为字符串不等）。
+fn version_is_newer(candidate: &str, current: &str) -> bool {
+    match (parse_semver_core(candidate), parse_semver_core(current)) {
+        (Some(candidate), Some(current)) => candidate > current,
+        _ => !normalize_version(candidate).eq_ignore_ascii_case(normalize_version(current)),
+    }
+}
+
 async fn present_update(app: &AppHandle, source: UpdateSource, update: Update, forced: bool) {
     let prompt = UpdatePromptState {
         current_version: update.current_version.clone(),
@@ -394,6 +402,47 @@ pub fn schedule_startup_check(app: &AppHandle) {
             }
         }
 
+        present_update(&app, source, update, forced).await;
+    });
+}
+
+/// 中继手动推送的新版本：自动/手动更新模式都会提示；非强制版本仍尊重「忽略此版本」。
+/// 推送帧只负责通知，真正的清单/下载/签名校验仍走 check_with_fallback 与更新流程。
+pub fn handle_pushed_update(app: &AppHandle, version: &str) {
+    let current = app.package_info().version.to_string();
+    if !version_is_newer(version, &current) {
+        return;
+    }
+    let app = app.clone();
+    async_runtime::spawn(async move {
+        let Some(desktop) = app.try_state::<Desktop>() else {
+            return;
+        };
+        let manager = app.state::<UpdaterManager>();
+        let Ok(_guard) = manager.check_lock.try_lock() else {
+            return;
+        };
+        if manager.is_busy() {
+            return;
+        }
+        let Ok(Some((source, update))) = check_with_fallback(&app).await else {
+            return;
+        };
+        if !version_is_newer(&update.version, &update.current_version) {
+            return;
+        }
+        if manager.prompt_snapshot().is_some_and(|prompt| {
+            normalize_version(&prompt.version).eq_ignore_ascii_case(normalize_version(&update.version))
+        }) {
+            return;
+        }
+        let forced = requires_forced_update(&update.current_version, &update.raw_json);
+        if !forced {
+            let ignored = desktop.ignored_update_version();
+            if should_skip_auto_update(&update.version, ignored.as_deref()) {
+                return;
+            }
+        }
         present_update(&app, source, update, forced).await;
     });
 }
@@ -764,6 +813,18 @@ mod tests {
         assert_eq!(parse_semver_core("0.3"), None);
         assert_eq!(parse_semver_core("0.3.0.1"), None);
         assert_eq!(parse_semver_core("abc"), None);
+    }
+
+    #[test]
+    fn compares_versions_for_pushed_update() {
+        assert!(version_is_newer("0.4.2", "0.4.1"));
+        assert!(version_is_newer("v0.5.0", "0.4.9"));
+        assert!(version_is_newer("1.0.0", "0.9.9"));
+        assert!(!version_is_newer("0.4.1", "0.4.1"));
+        assert!(!version_is_newer("0.4.0", "0.4.1"));
+        assert!(!version_is_newer("0.4.1-beta", "0.4.1"));
+        assert!(version_is_newer("next", "0.4.1"));
+        assert!(!version_is_newer("next", "next"));
     }
 
     #[test]
