@@ -17,11 +17,7 @@
     </div>
     <div role="menu" aria-label="桌宠快捷菜单" class="menu-panel menu-root" id="menu-root" tabindex="-1">
       <!-- 房间是主打功能：直接放在根菜单顶部，不再收进二级菜单 -->
-      <div class="menu-room" id="room-section" aria-label="房间">
-        <div class="room-head">
-          <div class="menu-note" id="room-note">—</div>
-          <button role="menuitem" type="button" class="room-leave" id="room-leave" hidden>退出房间</button>
-        </div>
+      <div class="menu-room" id="room-section" role="group" aria-label="房间">
         <div class="room-group">
           <label class="room-field" for="room-code">
             <span class="menu-field-label">房间号</span>
@@ -35,12 +31,13 @@
               <input class="menu-text-input" id="room-nick" type="text" maxlength="20" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="默认用角色名">
             </span>
           </label>
-          <button role="menuitemcheckbox" type="button" class="menu-toggle room-auto" id="room-auto" aria-checked="false" title="下次启动时自动加入这个房间">
+          <button role="switch" type="button" tabindex="-1" class="menu-toggle room-auto" id="room-auto" aria-checked="false" title="下次启动时自动加入这个房间">
             <span>自动加入房间</span>
             <span class="menu-toggle-switch" aria-hidden="true"></span>
           </button>
         </div>
-        <button role="menuitem" type="button" id="room-join" class="room-primary">加入房间</button>
+        <button type="button" tabindex="-1" id="room-action" class="room-primary" disabled>加入房间</button>
+        <div id="room-error" role="alert" hidden></div>
       </div>
       <hr>
       <button role="menuitem" type="button" data-action="settings">设置…</button>

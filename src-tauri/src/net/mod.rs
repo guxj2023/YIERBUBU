@@ -51,7 +51,7 @@ pub struct RoomMenuStatus {
     pub auto_join: bool,
     pub joined: bool,
     pub connected: bool,
-    /// 当前会话实际加入的房间 / 昵称；没加入时为空串。输入框改了但还没点「重新加入」时和草稿不同。
+    /// 当前会话实际加入的房间 / 昵称；未加入时为空串。编辑草稿不影响当前会话。
     pub joined_room: String,
     pub joined_nickname: String,
 }

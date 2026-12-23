@@ -283,8 +283,9 @@ async function checkRoomWrites() {
   const code = document.querySelector('#room-code');
   const nick = document.querySelector('#room-nick');
   const auto = document.querySelector('#room-auto');
-  const join = document.querySelector('#room-join');
-  const note = document.querySelector('#room-note');
+  const action = document.querySelector('#room-action');
+  const note = document.querySelector('#room-error');
+  const mouseClick = button => button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
   const settle = () => new Promise(resolve => requestAnimationFrame(resolve));
   const input = (el, value) => {
     el.value = value;
@@ -298,14 +299,17 @@ async function checkRoomWrites() {
     if (cmd === 'save_companion_draft') await gate;
     return invoke(cmd, args);
   };
+  mouseClick(action);
+  await settle();
+  if (mock.roomInvokes.shift()?.cmd !== 'leave_companion') throw new Error('Could not leave initial room');
   input(code, 'first');
   await Promise.resolve();
   input(code, 'before-toggle');
-  auto.click();
+  mouseClick(auto);
   input(code, 'discard');
   input(code, 'final');
   input(nick, '新昵称');
-  join.click();
+  mouseClick(action);
   mock.state.room = { ...mock.state.room, autoJoin: true };
   mock.emit('pet-menu-opened', null);
   await settle();
@@ -322,23 +326,85 @@ async function checkRoomWrites() {
   }
 
   fail = 'set_companion_auto_join';
-  auto.click();
+  mouseClick(auto);
   await settle();
   if (auto.getAttribute('aria-checked') !== 'false' || note.textContent !== 'write failed') {
     throw new Error('Failed auto-join toggle was not rolled back');
   }
+  fail = 'leave_companion';
+  mouseClick(action);
+  await settle();
+  if (action.disabled || action.textContent !== '退出房间' || note.hidden) throw new Error('Could not retry leave');
   fail = 'save_companion_draft';
   input(code, 'retry');
   await settle();
   if (note.textContent !== 'write failed' || code.value !== 'retry') throw new Error('Draft lost after save failure');
+  mouseClick(action);
+  await settle();
+  if (action.textContent !== '加入房间' || code.value !== 'retry') throw new Error('Leaving lost the edited draft');
   fail = 'join_companion';
-  join.click();
+  mouseClick(action);
   await settle();
-  if (join.disabled || nick.readOnly || note.textContent !== 'write failed') throw new Error('Join stayed locked');
+  if (action.disabled || nick.readOnly || note.textContent !== 'write failed') throw new Error('Join stayed locked');
   fail = undefined;
-  join.click();
+  mouseClick(action);
   await settle();
-  if (!join.hidden || mock.state.room.joinedRoom !== 'retry') throw new Error('Could not retry room join');
+  if (action.disabled || action.textContent !== '退出房间' || !note.hidden || mock.state.room.joinedRoom !== 'retry') throw new Error('Could not retry room join');
+}
+
+// 原生按钮会把回车和空格转换成 click。用浏览器实际分派键鼠事件覆盖这条路径。
+async function checkRoomInput({ cdp, evalJson }) {
+  const key = async (key, code, windowsVirtualKeyCode, modifiers = 0) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp.send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode, modifiers });
+    }
+  };
+  const click = async (id, clickCount = 1) => {
+    const point = await evalJson(`
+      const r = document.getElementById('${id}').getBoundingClientRect();
+      return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    `);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await cdp.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount });
+    }
+  };
+  const commands = () => evalJson(`
+    return window.__menuMock.roomInvokes.map(i => i.cmd).filter(cmd => cmd !== 'save_companion_draft').join(',');
+  `);
+  await click('room-code');
+  await evalJson('document.activeElement.select()');
+  await cdp.send('Input.insertText', { text: 'test' });
+  await key('Enter', 'Enter', 13);
+  await key('Tab', 'Tab', 9);
+  if (await evalJson('return document.activeElement.id') !== 'room-nick') throw new Error('Tab left room inputs');
+  await evalJson('document.activeElement.select()');
+  await cdp.send('Input.imeSetComposition', { text: '布布', selectionStart: 2, selectionEnd: 2 });
+  await key('Enter', 'Enter', 13);
+  await cdp.send('Input.insertText', { text: '布布' });
+  await key('Tab', 'Tab', 9, 8); // Shift+Tab
+  if (await evalJson('return document.activeElement.id') !== 'room-code') throw new Error('Shift+Tab left room inputs');
+  const tryKeys = async id => {
+    await evalJson(`document.getElementById('${id}').focus()`);
+    await key('Enter', 'Enter', 13);
+    await key(' ', 'Space', 32);
+  };
+  await tryKeys('room-auto');
+  await tryKeys('room-action');
+  if (await commands()) throw new Error('Keyboard changed room or auto-join');
+  await click('room-action');
+  await click('room-action', 2);
+  await tryKeys('room-action');
+  await click('room-code');
+  await key('Enter', 'Enter', 13);
+  if (await commands() !== 'leave_companion') throw new Error('Double click or Enter rejoined the room');
+  await click('room-auto');
+  await click('room-action');
+  const state = await evalJson('return window.__menuMock.state.room');
+  if (await commands() !== 'leave_companion,set_companion_auto_join,join_companion'
+    || state.joinedRoom !== 'test' || state.joinedNickname !== '布布' || state.autoJoin
+    || await evalJson('return window.__menuMock.closedActions.length')) {
+    throw new Error('Mouse-only room actions failed: ' + JSON.stringify(state));
+  }
 }
 
 export async function checkCompanionUI(withPage, port, baseUrl, menuMockScript) {
@@ -366,5 +432,9 @@ export async function checkCompanionUI(withPage, port, baseUrl, menuMockScript) 
   await withPage(port, 600, 420, menuMockScript, async ({ goto, evalJson }) => {
     await goto(baseUrl + '/pet-menu.html');
     await evalJson('return (' + checkRoomWrites.toString() + ')()');
+  });
+  await withPage(port, 600, 420, menuMockScript, async page => {
+    await page.goto(baseUrl + '/pet-menu.html');
+    await checkRoomInput(page);
   });
 }
