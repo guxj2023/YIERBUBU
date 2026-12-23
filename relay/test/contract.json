@@ -1,0 +1,23 @@
+{
+  "validIds": ["a", "1", "hold_pose", "sway-2", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+  "invalidIds": ["", "-bad", "_bad", "a b", "a.b", "中文", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"],
+  "hello": {"t":"hello","room":"shared","id":"p","character":"old","keyboardLayout":"87"},
+  "peer": {"t":"peer","id":"p","nickname":"对方","character":"old","keyboardLayout":"87"},
+  "states": [
+    {
+      "input": {"t":"state","character":"new","selection":{"packId":"pack","memberId":"one"},"headphones":{"on":true,"color":"blue"},"music":true},
+      "wire": {"t":"peerState","id":"p","character":"new","keyboardLayout":"87","selection":{"packId":"pack","memberId":"one"},"headphones":{"on":true,"color":"blue","model":""},"music":true},
+      "expected": {"character":"new","keyboardLayout":"87","headphones":{"on":true,"color":"blue","model":""},"music":true,"selection":{"packId":"pack","memberId":"one"}}
+    },
+    {
+      "input": {"t":"state","keyboardLayout":"104","preferences":{"scale":75},"headphones":{"on":"bad"}},
+      "wire": {"t":"peerState","id":"p","character":"new","keyboardLayout":"104"},
+      "expected": {"character":"new","keyboardLayout":"104","headphones":{"on":true,"color":"blue","model":""},"music":true,"selection":{"packId":"pack","memberId":"one"}}
+    },
+    {
+      "input": {"t":"state","music":false,"headphones":{"on":false},"hat":""},
+      "wire": {"t":"peerState","id":"p","character":"new","keyboardLayout":"104","headphones":{"on":false,"color":"","model":""},"music":false,"hat":""},
+      "expected": {"character":"new","hat":"","music":false,"headphones":{"on":false,"color":"","model":""}}
+    }
+  ]
+}

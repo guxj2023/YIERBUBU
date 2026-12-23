@@ -3,3 +3,8 @@
 /dist/
 /src-tauri/target/
 /src-tauri/gen/
+/relay/node_modules/
+/relay/updater/
+/relay/data/
+/dmg/
+/.workbuddy-ai/
