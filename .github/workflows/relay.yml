@@ -1,0 +1,36 @@
+name: Companion relay tests
+
+on:
+  push:
+    branches: ['feat/companion']
+    tags: ['relay-v*']
+    paths:
+      - 'relay/**'
+      - '.github/workflows/relay.yml'
+  pull_request:
+    branches: ['feat/companion']
+    paths:
+      - 'relay/**'
+      - '.github/workflows/relay.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: relay/package-lock.json
+      - run: npm ci --ignore-scripts
+      - run: npm test

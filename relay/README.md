@@ -1,0 +1,241 @@
+# 陪伴模式中继（relay）
+
+按房间号转发帧的 WebSocket 中继，另带一个状态页工作台。桌面端的陪伴模式
+（`src-tauri/src/net/`）按这里的协议收发。
+
+## 结构
+
+```
+relay/
+  src/
+    server.js    HTTP + WebSocket 入口：静态页、/health、/status、/release、/download、心跳
+    hub.js       帧分发：HANDLERS 表驱动，每种帧一个 handler
+    rooms.js     房间与成员：加入、离开、广播、操作流水、快照
+    protocol.js  协议字段表与解析/整理，net/ 和这里必须对齐
+    release.js   最新客户端发布探测：回源 GitHub latest.json，带 TTL 缓存给 /release 用
+    download.js  公开下载页的安装包列表与中继下载地址（三端安装包命名）
+    password.js  本机设置密码，服务端校验加盐的 scrypt 记录
+    sessions.js  工作台登录、退出和 WebSocket 会话
+    auth.js      兼容显式配置管理员令牌的部署
+    static.js    静态资源路径归一化与 Public 目录边界判断（工作台入口门禁）
+    notes.js     管理员给成员 id 写的备注：校验、JSON 文件持久化（data/notes.json）
+  public/
+    login.html   工作台密码登录页
+    index.html   工作台页面（管理员）
+    download.html 公开下载页（给朋友看的静态页，数据走 /download-info）
+    app-icon.png 下载页用的应用图标
+    status.js    状态渲染 + WebSocket 订阅（轮询兜底）
+    tester.js    虚拟用户测试入口
+    memberCard.js 成员卡渲染（状态页和测试台共用）
+    mirror.js    工作台「镜像」虚拟用户：跟随某个源用户的操作
+    peerCard.js  虚拟用户卡片（独立连接，走和真实客户端一样的帧）
+    shared.js    两边共用：常量、格式化、escapeHtml、socketUrl
+    style.css
+  scripts/
+    password.js  在本机设置或重设密码
+    bundle.js    为 WorkBuddy 生成单独的发布目录
+    admin.js     验收工作台和兼容令牌部署
+```
+
+### 客户端与中继如何配合
+
+桌面端代码在 [src-tauri/src/net/](../src-tauri/src/net/)。上游入口仍通过 `net` 调用陪伴功能。
+
+| 模块 | 职责 |
+|---|---|
+| `config.rs` | 读取旧配置，保存房间和昵称草稿。只有显式开启自动加入，启动时才会进入已保存的房间 |
+| `session.rs` | 一个连接循环处理握手、收发、断线重试和切房。切换时旧会话的通道和成员一起失效 |
+| `peers.rs` | 按成员 ID 合并增量状态，释放锁后再通知窗口。旧客户端省略的字段保留原值 |
+| `client.rs` | 采集本机状态，生成握手与首帧，分发收到的消息 |
+| `commands.rs` | 处理桌面端命令，决定何时只存草稿、何时切换会话 |
+
+加入房间时固定本次身份。修改草稿不会切房，断线后仍按原身份重连。退出时清空会话中的房间码，保留本地草稿。
+
+改协议时，先更新 [共享样例](test/contract.json)，再修改 `protocol.js` 和桌面端的收发逻辑。
+中继在 `hub.js` 的 `HANDLERS` 注册新帧。会改变成员状态的帧还要加入 `MUTATING`。
+
+安装中继依赖和桌面构建环境后，在仓库根目录执行两端回归。中继测试核对实际转发的 JSON，Rust 测试读取同一份 JSON，核对合并后的成员状态。
+
+```sh
+npm --prefix relay test
+cargo test --locked --manifest-path src-tauri/Cargo.toml net:: -- --include-ignored
+```
+
+默认的 Rust 单测不要求安装 Node。加上 `--include-ignored` 会额外启动临时中继，
+用三个客户端验证两个房间之间的切换和重新加入。测试只连接 `127.0.0.1`，不读取部署令牌。
+
+## 协议
+
+方向以客户端（c）和中继（s）区分。所有帧都是 JSON 文本，字段长度有上限
+（见 `protocol.js` 的 `LIMITS`）。`to` 按完整成员 ID 匹配，最长 64 位。指定无效接收者时丢弃消息。
+独立帧和状态帧采用同样的标识符校验，过长的标识符不会截断转发。
+
+| 方向 | 类型 | 字段 | 说明 |
+|---|---|---|---|
+| c→s | `hello` | `room, id, nickname, character, keyboardLayout, hat?, selection?, headphones?` | 连接后第一帧；`room` 为空 = 只在线、不进任何房间 |
+| c→s | `state` | `character, keyboardLayout, hat, selection?, headphones?, idle?, anim?` | 角色、配列、帽子、角色包选择、耳机、长待机状态、正在演的动作 |
+| c→s | `op` | `op` | 协作事件（`按 KeyA` / `松开 KeyA` / `按下左键` / `松开左键` / `滚轮` / `移动鼠标 +12,-4`），广播 + 记进状态页（`松开` 只广播不记流水） |
+| c→s | `anim` | `kind, on, ms?` | 内置待机/进场离场，或外部角色包的时间线动作 id（≤64 字节，`[A-Za-z0-9_-]`、首字符字母数字）；接收端按本机时钟起算；`ms` 只在有固定时长的动作上带 |
+| c→s | `animOff` | — | 结束当前动作（测试入口用） |
+| c→s | `touch` | `target, kind, x, y, on, to?` | 揉头/捏脸，带 `to` 只投给那个人 |
+| c→s | `watch` | `{frames?}` | 状态页订阅快照，不进房间；`frames:true` 同时收房间里转发的原始帧（工作台镜像用） |
+| s→c | `peer` | `id, nickname, character, keyboardLayout, hat?, selection?, headphones?` | 房间里有新人 |
+| s→c | `peerState` | `id, character, keyboardLayout, hat?, selection?, headphones?, idle?, anim?` | 有人换角色/配列/帽子/角色包/耳机/待机/动作 |
+| s→c | `peerOp` | `id, op` | |
+| s→c | `peerAnim` | `id, kind, on` | |
+| s→c | `peerTouch` | `id, target, kind, x, y, on, to` | |
+| s→c | `peerBye` | `id` | 有人离开 |
+| s→c | `snapshot` | `data` | 给 `watch` 的完整快照 |
+
+**键盘配列必须跟着 state 走**：对方窗口要按**对端**的配列画键盘，否则对端按下的键
+在这边画面上会落在错误的位置。
+
+**耳机**：`headphones` 是 `{on, color}`，`on` 表示戴着（或正在戴），`color` 是 AirPods Max 配色 id
+（`silver` / `midnight` / `starlight` / `blue` / `purple` / `orange`，空字符串 = 按角色默认）。
+中继只裁剪长度并透传，不认识的颜色由客户端回退到默认色；状态从 `on` 变 `false` 时流水会记一条
+「摘下耳机」。桌面端主窗在耳机可见状态变化时广播 `state`，对方窗口首帧直接到位、之后按本机时钟播
+戴/摘过渡；工作台的虚拟用户卡片可以选「戴上耳机 / 不戴耳机」和配色，镜像虚拟用户跟随转发源的
+`state` 一起变。
+
+**需要摘耳机的动作**（摸鱼、玩手机、趴睡、揉脸、伸懒腰、补妆）由主窗和对方窗口共用同一条展示规则：
+即使远端直接发 `anim` 没先发 `headphones.on=false`（虚拟用户测试就是这样），对方窗口也会先播摘耳机
+过渡、摘完再开始动作，动作结束后若远端仍要求戴着会自动戴回；喝茶、奶茶、吃面等可直接戴着执行的
+动作不摘。真实客户端会先发 `off` 状态再发动作，两种来源在对方窗口上看到的行为一致。
+
+**出场与耳机**：和真实客户端一致，出场（`anim: entrance`）期间不戴耳机；若远端此时要求戴着（虚拟用户
+带耳机加入、或中途补入场帧），对方窗口会等出场播完再播 1.85 秒戴耳机过渡，不会直接跳到戴着。
+
+**退场与耳机**：真实客户端戴耳机下班会先摘耳机（1.55s）再演退场（2.7s）并广播 `anim: exit`；虚拟用户
+点「离开」也照同样顺序先发 `headphones.on=false`、等 1.55s 再发 `exit`；对方窗口收到直接发来的
+`exit` 而耳机还戴着时，会先播摘耳机过渡再演退场，和主窗表现一致。
+
+**角色包选择**：`selection` 是 `{packId, memberId}`，用于同步外部 `.ybpack` 角色；`character`
+仍是内置角色名（「一二」/「布布」），给旧客户端和主题兜底。中继只做长度裁剪与透传，
+不校验角色包是否存在 —— 对端窗口自己按 `packId` 加载，缺包时回退内置角色。
+
+**外部角色包的动作**：时间线动作直接拿 action id 当 `anim.kind` 透传（内置动作仍按
+`IDLE_TEXT` 识别，`entrance`/`exit` 保持生命周期语义）。中继只校验 kind 是否是安全标识符
+（`[A-Za-z0-9_-]{1,64}`、首字符字母数字），不合法的仍按「未知动作」丢弃并记事件。
+`ms` 带固定时长（循环待机不带），对端按 `kind` 在自己的角色包索引里找同名动作重播，
+收到 `off` 停掉。这样外部角色包的菜单动作、待机/随机动作都能同步给对方。
+
+**不存任何内容**：`state` 只暂存在内存里，给后加入的一方补一次画面；进程重启即清空。
+`op` 只有物理键码和鼠标动作名，不含输入的文字。
+
+## 版本与发版
+
+中继与桌面客户端同仓库同分支，但版本号和发版节奏独立：
+
+- 版本号在 `relay/package.json`（`package-lock.json` 同步），`/health` 与 `/status` 的 `version` 即它（可用 `RELAY_VERSION` 覆盖）；
+- 改动记录写在 `relay/CHANGELOG.md`；
+- 部署新版本前更新版本号与 CHANGELOG，提交后打附注 tag `relay-vX.Y.Z` 并推送；`relay-v*` 不会触发客户端 Release workflow（只匹配 `v*`）；
+- 客户端更新日志只写客户端可见变化，不写中继改动（见 `docs/release-guide.md`）。
+
+## 运行
+
+使用 Node.js 22.12 或更高版本（锁定的 `ip2region` 依赖要求）。只用联机和公开下载时，无需设置密码。
+
+```sh
+cd relay
+npm ci
+npm test             # 使用本机临时端口和临时数据目录
+npm start            # 默认 3000，可用 PORT 改
+```
+
+服务默认绑定 `0.0.0.0`，仅本机调试时可用 `RELAY_HOST=127.0.0.1 npm start`。房间、成员和事件流水只在内存里。
+备注默认写入 `relay/data/notes.json`，进程重启时从原文件恢复。跨部署保留备注需要把 `RELAY_NOTES_FILE`
+指向平台确认的持久卷，或在重新部署前备份、部署后恢复。WorkBuddy 是否保留应用目录有待实测。
+
+### 升级与回归
+
+**设置密码**。在 Mac 上双击 [设置工作台密码.command](./设置工作台密码.command)，输入两次相同的密码（6 至 128 个字符，可用中文短句）。
+看到「工作台密码已保存在本机」后点「好」，访达会选中校验文件。长度不符合要求或两次输入不一致时，按窗口提示重新输入即可。
+也可以在 `relay/` 运行 `npm run password`。本机只保存带随机盐的 scrypt 校验值，文件为 `relay/data/admin-password.json`，
+已排除在 Git 之外。忘记密码时重新设置并发布。旧内置令牌仍在 Git 历史中，请清除旧书签的 `admin` / `token` 和旧 `relay_admin` Cookie。
+
+**发布到 WorkBuddy**。在设置过密码的电脑上，从 `relay/` 运行 `npm run --silent bundle`。
+选用命令输出的临时目录作为发布根目录，安装命令用 `npm ci`，启动命令用 `npm start`。无需填写令牌。
+发布目录包含服务端、公开资源、依赖声明和密码校验文件，缺少校验文件时启动失败。不要公开发布目录或上传本机的整个数据目录。
+每次发布都重新打包，发布完成后清理临时目录。已在运行的服务要重启或重新部署才会读取新密码。
+
+**验收**。先在 WorkBuddy 测试应用用 HTTPS 打开工作台，确认密码登录、刷新保持登录、备注读取、实时订阅和退出都正常，
+再更新正式中继。网关需转发 `Authorization`、`Set-Cookie`、`Cookie`、`X-Relay-Action` 和 WebSocket。
+也可将本机 `RELAY_BASE_URL` 设为目标 HTTPS 根地址（可带 `?sharecode=...`，本机回环可用 HTTP），执行 `npm run check:admin`。
+脚本核对 `/health` 版本，检查匿名访问限制，提示输入密码，用独立会话检查工作台、`GET /notes`、`/status` 和 `watch` 后退出。
+验收不会写备注或推送更新。根路径返回 200 本身不能证明管理员可用。
+
+**旧部署兼容**。也支持单独配置 `RELAY_ADMIN_TOKEN`，或用 `--admin-sha256` 传入高强度随机令牌的摘要
+（本机设置 64 位十六进制随机令牌后用 `npm run --silent admin:digest` 计算）。密码模式和令牌模式互斥。
+普通源码目录下 `npm start` 允许只提供公开功能，`npm run start:admin` 要求配置管理员。
+
+`feat/companion` 分支上涉及 `relay/**` 或中继工作流的推送、以该分支为目标的相关 PR，以及
+`relay-v*` 标签会触发独立测试。测试自行提供临时令牌和备注目录，无需部署凭据，也不会发布或部署。
+
+## HTTP 接口
+
+| 路径 | 用途 |
+|---|---|
+| `/` | 密码模式下未登录时显示登录页，登录后显示工作台。未启用密码的部署对匿名访问返回空白 HTML（200） |
+| `/admin/session`、`/admin/logout` | 密码模式专用，通过 HTTPS 请求头登录、退出。登录成功时返回 204 和 HttpOnly 会话 Cookie |
+| `/download` | 公开下载页：给朋友打开的静态页，列出最新版本三端安装包，不涉及任何成员信息 |
+| `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按版本缓存 60 秒探测 Release 里实际存在的包（`HEAD` 回源 GitHub，404 的跳过） |
+| `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
+| `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用；也带 `version`/`startedAt`，工作台右上角据此显示中继版本与启动时间）；需要管理员权限 |
+| `/release` | 最新客户端发布信息：`{ok, version, pubDate, minSupportedVersion, notes, platforms, checkedAt, stale}`；回源 GitHub 最新 Release 的 `latest.json`，服务端缓存 60 秒（失败 10 秒后重试）；仓库还没发过 Release 时 `version` 为 `null`，回源失败且无历史结果时返回 `502`。工作台右上角「客户端 vX.Y.Z · MM-DD」读的就是它；需要管理员权限 |
+| `/push-update` | 向所有在线客户端广播最新版本提示；需要管理员权限 |
+| `/notes` | 管理员给成员 `id` 写的备注：`GET /notes` 读 `{ok, notes: {id: {note, updatedAt}}, maxLength}`；`GET /notes?id=<id>&note=<文本>` 或 `POST /notes`（JSON `{id, note}`）写入，`note` 为空即删除；写入后推一次快照。需要管理员权限 |
+| `/updater/latest.json` | 桌面端自动更新清单（Tauri updater）：实时回源 GitHub 最新 Release；仓库还没发过 Release 时返回 `204`（客户端视为暂无更新）。清单里的下载地址会改写成中继自身 origin，优先取非回环的 `Host` / `X-Forwarded-Host`；两者都是回环地址时回退到 `https://pet-companion-relay.app.workbuddy.host`，也可用 `RELAY_PUBLIC_ORIGIN` 显式覆盖 |
+| `/updater/<文件名>.bin` | 自动更新安装包、`.sig` 与下载页安装包的对外别名；`GET`/`HEAD` 公开下载，本地无缓存时回源 GitHub 并落盘缓存；响应带 `Content-Disposition`（真实文件名，不带 `.bin`） |
+
+## 公开下载页与工作台登录
+
+**下载页 `/download`** 给拿到链接的朋友用：页面只有静态壳，脚本请求 `/download-info` 拿到最新版本号和三端安装包的
+中继下载地址（`/updater/<别名>.bin?sharecode=...`），点下载走中继代理缓存，不需要访问 GitHub；页面不链接工作台，
+也不展示任何在线成员信息。设置页「推荐给朋友」复制的就是 `https://<中继域名>/download?sharecode=<分享码>`。
+
+**工作台单独校验管理员身份**。每个客户端都带有中继域名和分享码，供联机与自动更新使用。
+成员 IP、归属地、操作流水和「推送更新」仅对管理员开放。
+
+- 在浏览器里输入工作台密码即可。密码只在登录请求头中发送。60 秒内连续输错 6 次会临时限制重试。
+  会话最长 12 小时，保存在单个中继进程内。退出会撤销当前浏览器的会话和订阅，进程重启后所有设备都需重新登录。
+- 未授权时，`/status`、`/push-update`、`/release` 和 `/notes` 返回 401，`watch` 订阅以 4401 关闭。
+  密码模式下写备注和推送更新需要 `X-Relay-Action: write`，工作台自动附带。普通客户端仍可加入房间。
+- 仅在令牌模式下接受 `x-relay-admin` 请求头、`relay_admin` Cookie 和旧 HTTP 调试参数。不要把密码放进链接。
+- `/download`、`/download-info`、`/updater/*`、`/health` 保持公开（仍受网关 sharecode 保护）。
+
+## 自动更新产物托管
+
+桌面端自动更新优先从这里拉清单和安装包（GitHub Releases 作备源）：
+
+- 清单地址：`https://<中继域名>/updater/latest.json?sharecode=<分享码>`
+- 安装包地址：`https://<中继域名>/updater/<文件名>?sharecode=<分享码>`
+
+`/updater/latest.json` 实时回源到 GitHub 最新 Release 的 `latest.json`，把其中各平台的
+下载地址改写成中继自己的 `/updater/<别名文件名>?sharecode=...`；`/updater/<文件名>.bin`
+先从 `UPDATER_DIR`（默认 `relay/updater/`，可用同名环境变量覆盖）读取，没有就回源到
+`https://github.com/<UPDATER_GITHUB_REPO>/releases/latest/download/<真实文件名>`，边转发给
+客户端边落盘缓存一份，后续下载直接命中本地缓存。仓库默认
+`UPDATER_GITHUB_REPO=guxj2023/YIERBUBU`。
+
+平台网关（stgw）会对路径里带 `.tar.gz` / `.app.tar.gz` / `.sig` 的请求直接返回 403，
+所以中继对外统一给产物文件名追加 `.bin` 后缀（例如 `YIERBUBU.app.tar.gz.bin`），
+回源 GitHub 时再去掉后缀；旧的直接 `/updater/<真实文件名>` 地址仍可用（但可能被网关拦截），
+本地缓存始终按真实文件名存放。
+
+这样每次发版只需要在 GitHub 上发布 Release，中继无需上传安装包；中继重新部署后缓存会
+清空，下一次下载会自动重新回源。
+
+## 观察线上版本
+
+工作台右上角并排两枚标签，分别对应「客户端」和「中继」：
+
+- **客户端**（`/release`）：最新已发布的桌面端版本与发布日期，例如 `客户端 v0.3.0 · 12-18`；
+  还没发过 Release 时显示 `客户端 未发布`，回源失败显示 `客户端 读取失败`。悬停可看到完整发布时间、最低支持版本、包含的平台和本次检查时间。数据由中继服务端缓存 60 秒，工作台每 60 秒刷新一次，不会每次轮询都打 GitHub；已有成功结果后回源失败会保留旧值并标记 `stale`。
+- **中继**（`/status` 的 `version`/`startedAt`）：当前运行的这份中继代码版本和本次启动时间，例如 `中继 v0.2.0 · 12-18 16:21`，用来确认线上部署是否已更新。
+
+脚本里确认发版是否生效直接读 JSON 即可：
+
+```sh
+curl 'https://<中继域名>/release?sharecode=<分享码>'
+# {"ok":true,"version":"0.3.0","pubDate":"...","minSupportedVersion":"...","notes":"","platforms":[...],"checkedAt":"...","stale":false}
+```

@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN" data-auth="token">
+<head>
+<meta charset="utf-8">
+<title>桌宠中继工作台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="shell">
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark"></span>桌宠中继</div>
+    <div class="stats">
+      <span>房间 <b id="s-rooms">0</b></span>
+      <span>在线 <b id="s-online">0</b></span>
+      <span>虚拟 <b id="s-bots">0</b></span>
+      <span>运行 <b id="s-uptime">-</b></span>
+    </div>
+    <div class="meta">
+      <button type="button" class="push-update" id="s-push-update" title="向所有在线客户端推送新版本提示">推送更新</button>
+      <span class="release" id="s-release" data-state="loading" title="最新客户端版本 / 发布时间">客户端 —</span>
+      <span class="version" id="s-version" title="中继版本 / 本次启动时间">—</span>
+      <button type="button" class="quiet" id="s-logout" hidden>退出登录</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <main class="panel main">
+      <div class="panel-head">
+        <h2>房间</h2>
+        <span class="hint" id="sub" data-state="connecting">正在连接</span>
+        <div class="tools tester-head">
+          <div class="add-menu">
+            <button id="t-add" class="primary" title="选择或新建房间"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>房间</button>
+            <div class="add-menu-pop" id="add-pop" hidden>
+              <div class="pop-title">选择已有房间</div>
+              <!-- 中继上的房间 + 这次已经加过的房间，都在这里选 -->
+              <div class="room-list" id="room-list"></div>
+              <div class="pop-title">或新建</div>
+              <div class="room-new">
+                <input id="room-new-name" placeholder="房间码" maxlength="32" aria-label="新房间码">
+                <button id="room-new-ok">创建</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="panel-body" id="t-rooms"></div>
+    </main>
+  </div>
+</div>
+<template id="tpl-empty">
+  <div class="empty">
+    <div class="empty-mark"><svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></div>
+    <p>还没有房间</p>
+    <p class="empty-sub">选一个中继上已有的房间，或新建一个；真实用户和虚拟用户都在房间下面</p>
+    <div class="empty-actions">
+      <button class="primary" id="t-empty-add">选择或新建房间</button>
+    </div>
+  </div>
+</template>
+<template id="tpl-room">
+  <section class="room-block">
+    <header class="room-block-head">
+      <span class="room-block-name"></span>
+      <span class="room-block-count"></span>
+      <div class="room-block-actions">
+        <button type="button" data-add="bot"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>测试员</button>
+        <button type="button" data-add="mirror"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>镜像</button>
+        <button type="button" class="room-remove" title="从这个工作台移除" aria-label="从这个工作台移除"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      </div>
+    </header>
+    <!-- 房间是容器：真实用户（只读）和虚拟用户（可操作）分成两个区 -->
+    <div class="room-block-body">
+      <section class="room-zone zone-people">
+        <div class="zone-head"><span>真实用户</span><b class="zone-count"></b></div>
+        <div class="room-block-people"></div>
+      </section>
+      <section class="room-zone zone-bots">
+        <div class="zone-head"><span>虚拟用户</span><b class="zone-count"></b></div>
+        <div class="room-block-bots"></div>
+      </section>
+    </div>
+  </section>
+</template>
+<div class="note-modal" id="note-modal" hidden>
+  <div class="note-card" role="dialog" aria-modal="true" aria-labelledby="note-title">
+    <div class="note-head">
+      <h3 id="note-title">成员备注</h3>
+      <button type="button" class="note-close" id="note-close" aria-label="关闭"><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M3.5 3.5l7 7M10.5 3.5l-7 7"/></svg></button>
+    </div>
+    <div class="note-who" id="note-who"></div>
+    <input id="note-input" class="note-input" maxlength="120" placeholder="写个备注，比如「同事的 MacBook」" autocomplete="off">
+    <div class="note-hint" id="note-hint">备注只存在中继上，所有打开工作台的管理员都能看到；清空后保存即删除。</div>
+    <div class="note-actions">
+      <button type="button" class="quiet" id="note-clear">清除备注</button>
+      <span class="note-spacer"></span>
+      <button type="button" class="quiet" id="note-cancel">取消</button>
+      <button type="button" class="primary" id="note-save">保存</button>
+    </div>
+  </div>
+</div>
+<script type="module" src="/status.js"></script>
+<script type="module" src="/tester.js"></script>
+</body>
+</html>
