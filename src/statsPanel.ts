@@ -33,7 +33,7 @@ export function startStatsPanel(): void {
       error.hidden = false;
     } finally {
       reading = false;
-      if (!document.hidden) timer = window.setTimeout(refresh, 5_000);
+      if (!document.hidden) timer = window.setTimeout(refresh, 300);
     }
   };
   document.addEventListener('visibilitychange', refresh);
