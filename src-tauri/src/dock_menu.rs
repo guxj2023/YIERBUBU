@@ -10,6 +10,21 @@ extern "C" {
     fn install_pet_dock_menu() -> bool;
     fn observe_pet_exposure(window: *mut std::ffi::c_void);
     fn pet_low_power_mode() -> bool;
+    fn pet_copy_text(text: *const std::ffi::c_char);
+}
+
+/// 把文本写进系统剪贴板（必须回到 AppKit 主线程操作 NSPasteboard）。
+pub fn copy_text(window: &tauri::WebviewWindow, text: &str) -> Result<(), String> {
+    let text = std::ffi::CString::new(text).map_err(|_| "复制内容包含无效字符".to_string())?;
+    let (tx, rx) = mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            // SAFETY: AppKit main thread; CString stays alive until this closure returns.
+            unsafe { pet_copy_text(text.as_ptr()) };
+            let _ = tx.send(());
+        })
+        .map_err(|error| error.to_string())?;
+    rx.recv().map_err(|error| error.to_string())
 }
 
 pub fn low_power_mode() -> bool {

@@ -143,6 +143,15 @@ impl Session {
         self.peers.lock().unwrap().clone()
     }
 
+    pub(super) fn peer_character(&self, id: &str) -> Option<String> {
+        self.peers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.character.clone())
+    }
+
     /// 记对端的待机状态。返回 true 表示变了（之前不待机 / 之前待机），
     /// 只有变了才推给窗口，否则每帧 state 都会把正在演的待机打断重来。
     pub(super) fn note_idle(&self, id: &str, idle: bool) -> bool {

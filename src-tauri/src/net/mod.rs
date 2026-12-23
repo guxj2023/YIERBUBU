@@ -13,6 +13,7 @@ mod session;
 #[cfg(test)]
 const CONTRACT: &str = include_str!("../../../relay/test/contract.json");
 
+pub(crate) use client::play_touch_from_menu;
 pub use client::{broadcast_peer_prefs, broadcast_state};
 pub use input_report::{note_key, note_key_release};
 pub(crate) use input_report::{
@@ -126,6 +127,10 @@ impl Hub {
         }
     }
 
+    pub fn peer_character(&self, id: &str) -> Option<String> {
+        self.session().peer_character(id)
+    }
+
     /// 右键菜单同时显示草稿和实际加入的房间。
     pub fn room_menu_status(&self) -> RoomMenuStatus {
         let config = self.draft();
@@ -180,6 +185,20 @@ impl Hub {
         // 动作结束后新进房间的人会看到对端永远停在这个动作上。
         crate::net::broadcast_state(app);
         result
+    }
+
+    /// 对方窗口右键菜单触发的动作（叠叠乐）：只定向发给对方一人，让他的主窗像本机
+    /// 触发一样演并广播 anim（发起方的对方窗口就靠那条广播同步画面）。
+    /// 不记 my_anim、不广播 state —— 发起方自己的主窗并没有在演，别让中途进来的人补帧。
+    fn send_peer_action(&self, kind: &str, to: &str) -> Result<(), String> {
+        self.send_frame(json!({
+            "t": "anim",
+            "kind": kind,
+            "on": true,
+            "ms": null,
+            "to": to,
+            "target": "peer",
+        }))
     }
 }
 
