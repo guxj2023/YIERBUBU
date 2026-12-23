@@ -132,6 +132,7 @@ export interface UpdatePromptState {
   version: string;
   notes: string;
   allowIgnoreVersion: boolean;
+  forced: boolean;
   phase: UpdatePhase;
   downloaded: number;
   total: number | null;

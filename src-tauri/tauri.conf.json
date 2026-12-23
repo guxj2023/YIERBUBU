@@ -62,7 +62,7 @@
       "width": 420,
       "height": 340,
       "resizable": false,
-      "center": true,
+      "center": false,
       "maximizable": false,
       "minimizable": false
     }],
@@ -76,10 +76,10 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDVEOENCNThGNzI2MkJCNTIKUldSU3UySnlqN1dNWFdGbnZuZkVQWUk2L292RmVMYXFTN2RnZHlUYytlNlBIbkNXZFhxSEVwNUkK",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMzOEQ2N0E2NzFFRjA5MUYKUldRZkNlOXhwbWVOTTU2UktmYjVPWHNSNDhBK1hGM1ZZOGoxbmdtT21vS0pxUzBEL05MNG13YXIK",
       "endpoints": [
-        "https://raw.gitcode.com/RedIce007/YIERBUBU/raw/main/updater/latest-gitcode.json",
-        "https://github.com/RedIce007/YIERBUBU/releases/latest/download/latest.json"
+        "https://pet-companion-relay.app.workbuddy.host/updater/latest.json?sharecode=VCYXUQH3BT",
+        "https://github.com/guxj2023/YIERBUBU/releases/latest/download/latest.json"
       ]
     }
   },

@@ -94,8 +94,8 @@ pub enum KeyboardLayout {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateMode {
-    #[default]
     Manual,
+    #[default]
     Auto,
 }
 
@@ -189,7 +189,7 @@ impl Default for Preferences {
             accessories: BTreeMap::new(),
             devices_face_pet: false,
             keyboard_layout: KeyboardLayout::default(),
-            update_mode: UpdateMode::Manual,
+            update_mode: UpdateMode::Auto,
             rest_reminder: RestReminder::default(),
         }
     }
@@ -1908,7 +1908,24 @@ pub fn pet_needs_recovery(app: &AppHandle) -> bool {
     })
 }
 
+/// 强制更新期间隐藏桌宠主窗（同步 visible 状态、对方窗口与托盘文案）。
+/// 更新安装完成后应用重启，主窗按正常启动流程恢复显示。
+pub fn hide_pet_for_forced_update(app: &AppHandle) {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if let (Some(window), Some(desktop)) = (
+        app.get_webview_window("main"),
+        app.try_state::<Desktop>(),
+    ) {
+        if desktop.visible.load(Ordering::Relaxed) {
+            let _ = set_visible(&window, &desktop, false);
+        }
+    }
+}
+
 pub fn focus_existing(app: &AppHandle) {
+    if crate::updater::focus_forced_update_window(app) {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
@@ -2405,7 +2422,13 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 }
             }
             MenuAction::Hide | MenuAction::Show => {
-                set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                if matches!(action, MenuAction::Show)
+                    && crate::updater::focus_forced_update_window(app)
+                {
+                    // 强制更新未完成，不允许重新显示桌宠，把更新窗口拉到前面。
+                } else {
+                    set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                }
             }
             MenuAction::Pause | MenuAction::Resume => {
                 let paused = matches!(action, MenuAction::Pause);
@@ -3627,7 +3650,7 @@ mod tests {
         let legacy: SavedSettings = serde_json::from_str("{}").unwrap();
         assert!(!legacy.click_through);
         assert!(!legacy.preferences.headphones);
-        assert_eq!(legacy.preferences.update_mode, UpdateMode::Manual);
+        assert_eq!(legacy.preferences.update_mode, UpdateMode::Auto);
         assert_eq!(legacy.preferences.rest_reminder, RestReminder::default());
         assert_eq!(legacy.ignored_update_version, None);
 
