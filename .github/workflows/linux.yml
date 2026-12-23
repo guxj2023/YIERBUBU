@@ -2,7 +2,7 @@ name: Build Ubuntu 22.04+ Package
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
     tags: ['v*']
     paths:
       - 'src/**'
@@ -12,6 +12,7 @@ on:
       - 'vite.config.ts'
       - '.github/workflows/linux.yml'
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
