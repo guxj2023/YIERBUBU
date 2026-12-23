@@ -49,10 +49,11 @@ jobs:
 
       - name: Sync version from release tag
         shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
-          version="${{ inputs.version }}"
-          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
+          version="$VERSION"
           version="${version#v}"
           current_version="$(node -p "require('./package.json').version")"
           if [ "$version" = "$current_version" ]; then
@@ -159,10 +160,11 @@ jobs:
 
       - name: Sync version from release tag
         shell: bash
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
         run: |
           set -euo pipefail
-          version="${{ inputs.version }}"
-          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
+          version="$VERSION"
           version="${version#v}"
           current_version="$(node -p "require('./package.json').version")"
           if [ "$version" = "$current_version" ]; then

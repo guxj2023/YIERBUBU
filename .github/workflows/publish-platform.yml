@@ -12,9 +12,6 @@ on:
       min_supported:
         type: string
         default: ''
-  # 补发已签名的 Windows 构建，无需移动标签或再次运行 macOS 任务。
-  push:
-    branches: [feat/companion]
 
 permissions:
   actions: read
@@ -22,10 +19,7 @@ permissions:
 
 jobs:
   publish:
-    if: >-
-      (github.ref_type == 'tag' && inputs.platform != '') ||
-      (github.ref == 'refs/heads/feat/companion' &&
-       startsWith(github.event.head_commit.message, 'release(windows): recover run '))
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     concurrency:
       group: publish-signed-installers
@@ -42,8 +36,7 @@ jobs:
       - name: Verify tagged build and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          PLATFORM: ${{ inputs.platform || 'windows' }}
+          PLATFORM: ${{ inputs.platform }}
           RELEASE_NOTES: ${{ inputs.notes }}
           MIN_SUPPORTED: ${{ inputs.min_supported }}
-          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
         run: bash scripts/publish-platform.sh

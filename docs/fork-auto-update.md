@@ -109,12 +109,13 @@ git push origin feat/companion
 git push origin v0.3.1
 ```
 
-推送 tag 后 `.github/workflows/release.yml` 自动完成：
+推送版本标签后，`release.yml` 构建 Windows 和 macOS，`linux.yml` 构建 Linux 并验证安装。
+每个平台通过自己的检查后即可调用 `publish-platform.yml`。发布任务依次校验标签提交、安装包校验和与更新包签名，
+合并同一版本已签名的平台，更新 `latest.json`。先完成的平台无需等待其他平台构建。
 
-1. Windows / macOS 构建前按 tag 版本执行 `scripts/bump-version.mjs --version <版本>`；
-2. 用 `TAURI_SIGNING_PRIVATE_KEY` 签名构建，产出 `*-setup.exe`、`*.app.tar.gz`、`.dmg` 及 `.sig`；
-3. 生成 `latest.json`（指向 GitHub Release 附件）并创建 GitHub Release 上传全部产物；
-4. 中继网关自动读取这个最新 Release：`latest.json` 实时回源，安装包首次下载时回源并缓存。
+某个平台失败时，在对应标签的 Actions 运行中重试该任务。普通分支手动运行时仅构建，不发布。
+补发时沿用同一版本已发布的更新说明和强制更新门槛，手动指定的非空参数优先。
+旧标签仍使用创建标签时的工作流。发布后核对中继下载页、各平台更新入口及用户可见的更新说明。
 
 版本号规则：标准 SemVer `主.次.修订`（如 `0.3.0`），和上游及 Tauri 生态保持一致。修复类发版
 升修订号，新增功能升次版本；各段 ≤ 65535，满足 Windows 安装包版本资源上限。
