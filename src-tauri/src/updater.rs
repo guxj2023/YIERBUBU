@@ -208,11 +208,22 @@ async fn check_single_source(
         CheckFailure::Failed(format!("{source:?} update check failed: {error}"))
     })?;
     match tokio::time::timeout(CHECK_TIMEOUT, updater.check()).await {
-        Ok(Ok(update)) => Ok(update),
-        Ok(Err(error)) => Err(classify_check_error(source, error)),
+        Ok(result) => platform_update(source, result),
         Err(_) => Err(CheckFailure::Failed(format!(
             "{source:?} update check timed out"
         ))),
+    }
+}
+
+// 分平台发布时，其他平台可能先更新。只有明确缺少本机目标时才视为暂无更新。
+fn platform_update(
+    source: UpdateSource,
+    result: Result<Option<Update>, tauri_plugin_updater::Error>,
+) -> Result<Option<Update>, CheckFailure> {
+    use tauri_plugin_updater::Error::{TargetNotFound, TargetsNotFound};
+    match result {
+        Err(TargetNotFound(_) | TargetsNotFound(_)) => Ok(None),
+        other => other.map_err(|error| classify_check_error(source, error)),
     }
 }
 
@@ -432,7 +443,8 @@ pub fn handle_pushed_update(app: &AppHandle, version: &str) {
             return;
         }
         if manager.prompt_snapshot().is_some_and(|prompt| {
-            normalize_version(&prompt.version).eq_ignore_ascii_case(normalize_version(&update.version))
+            normalize_version(&prompt.version)
+                .eq_ignore_ascii_case(normalize_version(&update.version))
         }) {
             return;
         }
@@ -699,7 +711,8 @@ pub async fn install_pending_update(app: AppHandle) -> Result<(), String> {
         )
     };
 
-    let (update, bytes) = match download_with_fallback(&app, update, source, &target_version).await {
+    let (update, bytes) = match download_with_fallback(&app, update, source, &target_version).await
+    {
         Ok(result) => result,
         Err(error) => {
             eprintln!("Update download failed: {error}");
@@ -781,12 +794,27 @@ mod tests {
     fn places_update_prompt_bottom_right_or_center() {
         let area = (0, 0, 1440, 900);
         let size = (440, 380);
-        assert_eq!(prompt_position(area, size, 1.0, true), PhysicalPosition::new(984, 504));
-        assert_eq!(prompt_position(area, size, 2.0, true), PhysicalPosition::new(968, 488));
-        assert_eq!(prompt_position(area, size, 1.0, false), PhysicalPosition::new(500, 260));
+        assert_eq!(
+            prompt_position(area, size, 1.0, true),
+            PhysicalPosition::new(984, 504)
+        );
+        assert_eq!(
+            prompt_position(area, size, 2.0, true),
+            PhysicalPosition::new(968, 488)
+        );
+        assert_eq!(
+            prompt_position(area, size, 1.0, false),
+            PhysicalPosition::new(500, 260)
+        );
         // 副屏原点不在 (0,0) 也一样按工作区偏移；窗口比工作区大时不出现负坐标。
-        assert_eq!(prompt_position((1920, 30, 1440, 900), size, 1.0, true), PhysicalPosition::new(2904, 534));
-        assert_eq!(prompt_position(area, (2000, 1200), 1.0, true), PhysicalPosition::new(0, 0));
+        assert_eq!(
+            prompt_position((1920, 30, 1440, 900), size, 1.0, true),
+            PhysicalPosition::new(2904, 534)
+        );
+        assert_eq!(
+            prompt_position(area, (2000, 1200), 1.0, true),
+            PhysicalPosition::new(0, 0)
+        );
     }
 
     #[test]
@@ -839,20 +867,55 @@ mod tests {
 
     #[test]
     fn missing_or_invalid_min_supported_never_forces() {
-        assert!(!requires_forced_update("0.3.0", &json!({ "version": "0.4.0" })));
-        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": null })));
-        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": "0.4" })));
-        assert!(!requires_forced_update("0.3.0", &json!({ "minSupportedVersion": 4 })));
+        assert!(!requires_forced_update(
+            "0.3.0",
+            &json!({ "version": "0.4.0" })
+        ));
+        assert!(!requires_forced_update(
+            "0.3.0",
+            &json!({ "minSupportedVersion": null })
+        ));
+        assert!(!requires_forced_update(
+            "0.3.0",
+            &json!({ "minSupportedVersion": "0.4" })
+        ));
+        assert!(!requires_forced_update(
+            "0.3.0",
+            &json!({ "minSupportedVersion": 4 })
+        ));
+    }
+
+    #[test]
+    fn partial_release_does_not_report_a_network_error() {
+        use tauri_plugin_updater::Error::*;
+        for source in [UpdateSource::Relay, UpdateSource::GitHub] {
+            for error in [
+                TargetNotFound("darwin-aarch64".into()),
+                TargetsNotFound(vec!["darwin-x86_64".into()]),
+            ] {
+                assert!(matches!(platform_update(source, Err(error)), Ok(None)));
+            }
+            assert!(matches!(
+                platform_update(source, Err(EmptyEndpoints)),
+                Err(CheckFailure::Failed(_))
+            ));
+        }
     }
 
     #[test]
     fn missing_manifest_is_distinct_from_check_failure() {
         assert_eq!(
-            classify_check_error(UpdateSource::GitHub, tauri_plugin_updater::Error::ReleaseNotFound),
+            classify_check_error(
+                UpdateSource::GitHub,
+                tauri_plugin_updater::Error::ReleaseNotFound
+            ),
             CheckFailure::NoManifest("GitHub update check returned no manifest".into())
         );
         assert!(matches!(
-            classify_check_error(UpdateSource::Relay, tauri_plugin_updater::Error::EmptyEndpoints),
+            classify_check_error(
+                UpdateSource::Relay,
+                tauri_plugin_updater::Error::EmptyEndpoints
+            ),
             CheckFailure::Failed(_)
         ));
     }

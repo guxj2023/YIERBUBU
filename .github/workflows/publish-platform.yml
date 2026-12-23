@@ -1,0 +1,49 @@
+name: Publish signed platform
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      notes:
+        type: string
+        default: ''
+      min_supported:
+        type: string
+        default: ''
+  # 补发已签名的 Windows 构建，无需移动标签或再次运行 macOS 任务。
+  push:
+    branches: [feat/companion]
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: >-
+      (github.ref_type == 'tag' && inputs.platform != '') ||
+      (github.ref == 'refs/heads/feat/companion' &&
+       startsWith(github.event.head_commit.message, 'release(windows): recover run '))
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-signed-installers
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install signature verifier
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      - name: Verify tagged build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform || 'windows' }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          MIN_SUPPORTED: ${{ inputs.min_supported }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: bash scripts/publish-platform.sh

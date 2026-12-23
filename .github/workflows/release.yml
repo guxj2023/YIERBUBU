@@ -21,6 +21,7 @@ on:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   build-windows:
@@ -256,77 +257,20 @@ jobs:
           name: yierbubu-macos-universal-dmg
           path: release-assets/*
 
-  publish:
-    name: Publish GitHub Release & Relay Updater
-    needs:
-      - build-windows
-      - build-macos
+  publish-windows:
+    needs: build-windows
     if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      platform: windows
+      notes: ${{ inputs.notes || '' }}
+      min_supported: ${{ inputs.min_supported || '' }}
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Download all installer artifacts
-        uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-
-      - name: Flatten and list release assets
-        run: |
-          set -euo pipefail
-          mkdir -p final-assets
-          find release-assets -type f -exec cp {} final-assets/ \;
-          find final-assets -type f -print
-
-      - name: Generate updater manifest
-        shell: bash
-        env:
-          RELEASE_NOTES: ${{ inputs.notes }}
-          MIN_SUPPORTED: ${{ inputs.min_supported }}
-        run: |
-          set -euo pipefail
-          version="${{ inputs.version }}"
-          if [ -z "$version" ]; then version="${GITHUB_REF_NAME}"; fi
-          version="${version#v}"
-          notes_file="$RUNNER_TEMP/release-notes.txt"
-          if [ -n "${RELEASE_NOTES:-}" ]; then
-            printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          else
-            # 取 tag 提交正文（不含 chore(release): vX.Y.Z 标题行）；正文为空时退回提交标题。
-            git log -1 --pretty=%b > "$notes_file"
-            if ! grep -q '[^[:space:]]' "$notes_file"; then
-              git log -1 --pretty=%s > "$notes_file"
-            fi
-          fi
-          # 更新说明只面向客户端用户，服务端/工作台/CI 改动不能混进来。
-          node scripts/check-release-notes.mjs "$notes_file"
-          min_supported="${MIN_SUPPORTED:-}"
-          if [ -z "$min_supported" ]; then
-            min_supported="$(sed -n 's/^[Mm]in-[Ss]upported:[[:space:]]*//p' "$notes_file" | head -n 1 | tr -d '[:space:]')"
-          fi
-          args=(
-            --dir final-assets
-            --version "$version"
-            --notes-file "$notes_file"
-            --github-repo guxj2023/YIERBUBU
-            --allow-partial
-          )
-          if [ -n "$min_supported" ]; then
-            args+=(--min-supported "$min_supported")
-          fi
-          node scripts/generate-updater-manifests.mjs "${args[@]}"
-          ls -l final-assets/latest.json
-          cat final-assets/latest.json
-
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          # 与客户端更新弹窗共用同一份「只含客户端改动」的更新说明，不用自动生成的完整提交列表。
-          body_path: ${{ runner.temp }}/release-notes.txt
-          files: final-assets/*
+  publish-macos:
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/v')
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      platform: macos
+      notes: ${{ inputs.notes || '' }}
+      min_supported: ${{ inputs.min_supported || '' }}
