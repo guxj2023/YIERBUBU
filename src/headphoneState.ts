@@ -27,6 +27,7 @@ export function actionRequiresHeadphonesOff(kind: IdleKind): boolean {
     || kind === 'headStack'
     || kind === 'makeup'
     || kind === 'fishing'
+    || kind === 'cellExperiment'
     || kind === 'sleep'
   );
 }

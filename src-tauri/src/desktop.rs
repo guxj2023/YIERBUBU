@@ -2298,7 +2298,6 @@ fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Resu
             .items(&[&exclusive_interact])
             .text("interact-fishing", "摸会儿鱼")
             .text("interact-phone", "玩会儿手机")
-            .text("interact-sleep", "趴着睡会儿")
             .build()?;
         let mut interact = SubmenuBuilder::new(app, "互动")
             .items(&[&eat_menu, &drink_menu, &do_menu]);
@@ -2363,11 +2362,16 @@ fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Resu
         let room_menu = SubmenuBuilder::new(app, "房间")
             .text("room-leave", "退出房间")
             .build()?;
+        let away_menu = SubmenuBuilder::new(app, "离开一会儿")
+            .text("interact-cell-experiment", "做实验去了")
+            .text("interact-sleep", "趴着睡会儿")
+            .build()?;
         builder = builder.items(&[
             &hat_menu,
             &headphone_menu,
             &room_menu,
             &interact_menu,
+            &away_menu,
             &scale_menu,
             &opacity_menu,
         ]);
@@ -2478,6 +2482,7 @@ fn menu_action_for_id(
             Character::一二 => MenuAction::Interact(PetInteraction::Makeup),
             Character::布布 => MenuAction::Interact(PetInteraction::NosePick),
         },
+        "interact-cell-experiment" => MenuAction::Interact(PetInteraction::CellExperiment),
         "interact-fishing" => MenuAction::Interact(PetInteraction::Fishing),
         "interact-phone" => MenuAction::Interact(PetInteraction::Phone),
         "interact-sleep" => MenuAction::Interact(PetInteraction::Sleep),
@@ -2668,6 +2673,7 @@ pub enum PetInteraction {
     HeadStack,
     Makeup,
     NosePick,
+    CellExperiment,
     Fishing,
     Phone,
     Sleep,

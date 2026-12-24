@@ -205,6 +205,15 @@ function installPeerMock(restore = false) {
       wearing();
     }
 
+    window.__peer.onAnim({ id: 'remote1', kind: 'cellExperiment', on: true, ms: null, elapsed: 900000 });
+    tick(6000);
+    window.__peer.onOp({ op: '移动鼠标 +12,+3' });
+    tick(2000);
+    check(label().includes('正在做实验'), 'Late join lost experiment: ' + label());
+    window.__peer.onAnim({ id: 'remote1', kind: 'cellExperiment', on: false });
+    tick(6500);
+    wearing();
+
     // Switching model while wearing: take off the old pair, then put on EarPods.
     state({ headphones: { on: true, color: '', model: 'earPods' }, music: false });
     await settle();

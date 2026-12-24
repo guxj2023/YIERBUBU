@@ -1,3 +1,4 @@
+import { experimentEnterMs, experimentExitMs, experimentPose, type ExperimentPose } from './actions/cellExperiment/motion';
 import type { Character } from './bearScene';
 import { isAiAction, type AiAction, type AiDeskPose } from './aiMotion';
 import { BUILTIN_TIMINGS } from './characters/builtin/actions';
@@ -40,6 +41,7 @@ export const teaDurationMs = teaEnterMs + teaCycleMs;
 export const bobaDurationMs = bobaEnterMs + bobaCycleMs * bobaCycles;
 
 export const deskIdleEnterMs: Record<Exclude<DeskIdleKind, 'headStack' | AiAction>, number> = {
+  cellExperiment: experimentEnterMs,
   phone: phoneEnterMs,
   tea: teaEnterMs,
   boba: bobaEnterMs,
@@ -129,6 +131,7 @@ interface BobaPose {
 }
 
 export type BearIdlePose =
+  | { kind: 'cellExperiment'; pose: ExperimentPose }
   | { kind: 'phone'; pose: PhonePose }
   | { kind: 'tea'; pose: TeaPose }
   | { kind: 'boba'; pose: BobaPose }
@@ -643,6 +646,7 @@ function bobaExitPoseAt(exitElapsedMs: number, from: BobaPose): BobaPose | null 
 }
 
 export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character: Character): DeskIdlePose | null {
+  if (kind === 'cellExperiment') return { kind, pose: experimentPose(elapsedMs) };
   if (isAiAction(kind)) return { kind, elapsedMs };
   if (kind === 'phone') return { kind: 'phone', pose: phonePoseAt(elapsedMs) };
   if (kind === 'tea') return { kind: 'tea', pose: teaPoseAt(elapsedMs) };
@@ -672,6 +676,8 @@ export function deskIdlePoseAt(kind: DeskIdleKind, elapsedMs: number, character:
 export function deskIdleExitPoseAt(from: DeskIdlePose, exitElapsedMs: number): DeskIdlePose | null {
   // The natural return is part of the one-shot. Real input takes over immediately.
   if ('elapsedMs' in from) return null;
+  if (from.kind === 'cellExperiment') return exitElapsedMs >= experimentExitMs ? null
+    : { ...from, pose: experimentPose(from.pose.elapsed, exitElapsedMs) };
   if (from.kind === 'phone') {
     const pose = phoneExitPoseAt(exitElapsedMs, from.pose);
     return pose ? { kind: 'phone', pose } : null;

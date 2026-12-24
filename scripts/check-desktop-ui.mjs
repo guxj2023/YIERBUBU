@@ -327,6 +327,45 @@ function installPetMock(pack, mac = false) {
       tick(6000);
       wearing('一二');
 
+      if (!mac) {
+        const experiment = () => emit('pet-interact', 'cellExperiment');
+        const lab = () => label().includes('正在做实验');
+        experiment();
+        tick(600);
+        emit('pet-input', { kind: 'mouseButton', button: 'left', down: true });
+        tick(5000);
+        wearing('一二');
+        experiment();
+        tick(7200);
+        check(lab() && animCalls.at(-1)?.kind === 'cellExperiment' && animCalls.at(-1).on && animCalls.at(-1).ms === null,
+          'Experiment should start without a deadline: ' + label());
+        for (const payload of [{ kind: 'mouse', dx: 40, dy: 10 }, { kind: 'scroll' }, { kind: 'activity' },
+          { kind: 'reset' }, { kind: 'key', code: 'KeyA', down: false }]) emit('pet-input', payload);
+        requestAction('tea');
+        tick(490000);
+        check(lab(), 'Experiment interrupted by movement, AI or deep sleep: ' + label());
+        for (const exit of [
+          () => emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: true }),
+          () => emit('pet-input', { kind: 'mouseButton', button: 'left', down: true }),
+          experiment,
+        ]) {
+          if (!lab()) { experiment(); tick(7200); }
+          check(lab(), 'Experiment failed to restart');
+          exit();
+          check(!lab() && animCalls.at(-1)?.kind === 'cellExperiment' && !animCalls.at(-1).on,
+            'Experiment should send off on return');
+          tick(6200);
+          wearing('一二');
+        }
+        emit('pet-interact', 'sleep');
+        tick(30000);
+        emit('pet-input', { kind: 'mouse', dx: 40, dy: 10 });
+        check(label().includes('打瞌睡') && animCalls.at(-1)?.ms === null, 'Away sleep ended early: ' + label());
+        emit('pet-input', { kind: 'key', code: 'KeyA', down: true });
+        tick(6200);
+        wearing('一二');
+      }
+
       // Capture the crown's central jewel in canvas pixels, including the scene's top inset.
       const checkHats = member => {
         const previousFill = ctx.fill;
@@ -1948,6 +1987,10 @@ async function runTests(port, baseUrl) {
       if (document.querySelector('#submenu-do [data-interact]')?.dataset.interact !== 'headStack') {
         throw new Error('Head stack should be first in the builtin action submenu');
       }
+      const away = document.querySelector('#menu-root > #away-trigger');
+      const awayMenu = document.querySelector('#submenu-away');
+      if (!away || away.hidden || !awayMenu.hidden || document.querySelector('#submenu-do [data-interact="sleep"], #submenu-do [data-interact="cellExperiment"]'))
+        throw new Error('Away actions should have their own menu');
       const hpPanel = document.querySelector('#submenu-headphones');
       const hpModels = [...hpPanel.querySelectorAll('[data-hp-model]')].map((b) => b.dataset.hpModel);
       const hpColors = [...hpPanel.querySelectorAll('[data-hp-color]')].map((b) => b.dataset.hpColor);
@@ -2278,6 +2321,16 @@ async function runTests(port, baseUrl) {
       const liveClosedDelta = window.__menuMock.closedActions.length - closedBeforeLive;
 
 
+      for (const kind of ['cellExperiment', 'sleep']) {
+        await resetMenu();
+        away.click();
+        if (awayMenu.hidden) throw new Error('Away panel did not open');
+        awayMenu.querySelector('[data-interact="' + kind + '"]').click();
+        if (window.__menuMock.closedActions.at(-1)?.action?.interact !== kind)
+          throw new Error('Away menu did not dispatch ' + kind);
+      }
+      await resetMenu();
+
       // Switch to 0-action external member
       window.__menuMock.state = {
         paused: false,
@@ -2300,6 +2353,7 @@ async function runTests(port, baseUrl) {
         version: 5,
       });
       await new Promise((r) => setTimeout(r, 80));
+      if (!away.hidden) throw new Error('External character should hide experiment');
       const zeroInteractHidden = document.querySelector('#interact-trigger').hidden;
       const zeroHatHidden = document.querySelector('#hat-trigger').hidden;
       const zeroHeadphonesHidden = document.querySelector('#headphones-trigger').hidden;

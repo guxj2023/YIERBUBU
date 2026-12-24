@@ -64,12 +64,21 @@
         <span>互动</span>
         <span class="submenu-arrow" aria-hidden="true"></span>
       </button>
+      <button role="menuitem" type="button" class="has-submenu" id="away-trigger" aria-haspopup="menu" aria-expanded="false">
+        <span>离开一会儿</span>
+        <span class="submenu-arrow" aria-hidden="true"></span>
+      </button>
       <hr>
       <button role="menuitem" type="button" data-action="hide">隐藏桌宠</button>
       <button role="menuitem" type="button" data-action="pause" id="pause">暂停键鼠响应</button>
       <button role="menuitem" type="button" data-action="enablePassThrough">开启鼠标穿透</button>
       <hr>
       <button role="menuitem" type="button" data-action="quit">退出</button>
+    </div>
+
+    <div role="menu" aria-label="离开一会儿" class="menu-panel menu-level-2" id="submenu-away" hidden>
+      <button role="menuitem" type="button" data-interact="cellExperiment" title="再次选择、按键或点击鼠标即可结束">做实验去了</button>
+      <button role="menuitem" type="button" data-interact="sleep" title="再次选择、按键或点击鼠标即可结束">趴着睡会儿</button>
     </div>
 
     <div role="menu" aria-label="互动分类" class="menu-panel menu-level-2" id="submenu-interact" hidden>
@@ -166,7 +175,6 @@
       <button role="menuitem" type="button" data-interact="makeup" id="exclusive-interact">补妆</button>
       <button role="menuitem" type="button" data-interact="fishing">摸会儿鱼</button>
       <button role="menuitem" type="button" data-interact="phone">玩会儿手机</button>
-      <button role="menuitem" type="button" data-interact="sleep">趴着睡会儿</button>
     </div>
 
     <div role="menu" aria-label="角色互动" class="menu-panel menu-level-2" id="submenu-custom-interact" hidden></div>

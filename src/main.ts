@@ -1,4 +1,5 @@
 import './style.css';
+import { experimentEnterMs } from './actions/cellExperiment/motion';
 import { AiReminders } from './aiReminders';
 import { idleInterval, MotionCadence } from './renderCadence';
 import {
@@ -103,7 +104,6 @@ const restReminderAnnouncement = '休息时间到';
 const manualIdleMs: Partial<Record<IdleKind, number>> = {
   fishing: 1_740 + 20 * 90 * 2,
   phone: 1_650 + 2_500,
-  sleep: 2_300 + 2_500,
 };
   const touchTtlMs = 400;
   const menuTouchMs = 1_800;
@@ -242,6 +242,7 @@ type IdleExit =
   | { kind: 'desk'; at: number; from: DeskIdlePose; mode: InteractionMode };
 
 const idleDescriptions: Record<Exclude<IdleKind, AiAction>, string> = {
+  cellExperiment: '正在做实验',
   fishing: '正在摸鱼',
   phone: '正在偷偷玩手机',
   tea: '正在喝热茶',
@@ -1178,6 +1179,13 @@ async function startBearScene(
       scheduleMotion();
       return;
     }
+    if (activeIdle.kind === 'cellExperiment') {
+      // 实验只由本人结束，远端也不按本地无操作时间转入睡眠。
+      const entering = experimentEnterMs - (now - activeIdle.startedAt);
+      if (entering > 0) scheduleMotion();
+      armIdleTimer(now, entering > 0 ? entering : reducedMotion.matches ? 1000 : lowPowerMode ? 250 : 50);
+      return;
+    }
     const deepSleepRemaining = activeIdle.kind !== 'sleep' && activeIdle.mode !== 'manual'
       ? lastActivityAt + deepSleepIdleMs - now : Infinity;
     if (deepSleepRemaining <= 0) {
@@ -1951,18 +1959,41 @@ async function startBearScene(
 
   if (petWindow && !peerMode) watchTeam(canvas);
 
-  /** 菜单里的互动：短动作走 triggerInteraction，摸鱼/手机/趴睡是手动长动作。 */
+  // 全局移动、滚轮及松键都不能结束离开状态。摘耳机期间也允许取消。
+  function awayKind() {
+    const pending = headphones.pending;
+    const kind = pending?.kind === 'idle' && pending.manual ? pending.idleKind
+      : activeIdle?.mode === 'manual' ? activeIdle.kind : null;
+    return kind === 'cellExperiment' || kind === 'sleep' ? kind : null;
+  }
+
+  function finishAway(): boolean {
+    if (peerMode || !awayKind()) return false;
+    const now = performance.now();
+    if (headphones.pending?.kind === 'idle') headphones.cancelPendingIdle(now);
+    else beginIdleExit(now, false, false);
+    lastActivityAt = now;
+    restartRestTimer(now);
+    scheduleIdleTick(now);
+    updateSceneLabel();
+    scheduleMotion();
+    return true;
+  }
+
+  /** 菜单长动作共用入场、摘耳机和联机同步。 */
   function triggerMenuInteraction(requested: string): void {
-    if (requested === 'fishing' || requested === 'phone' || requested === 'sleep') {
+    if (requested === awayKind() && finishAway()) return;
+    if (requested === 'fishing' || requested === 'phone' || requested === 'sleep' || requested === 'cellExperiment') {
       if (exitStartedAt !== null || pendingExit || isHidden() || characterSwitch) return;
       const now = performance.now();
       endEntrance(now);
+      if (activeIdle?.kind === 'sleep' && activeIdle.mode !== 'manual') sendIdle(null);
+      queuedInteraction = null;
       finishRestReminder(now);
       stopHeadRub();
       stopCheekPinch(true);
       clearInput(true, true);
-      // 摸鱼/手机/趴睡需要先摘耳机（上游 HeadphoneController）：过渡期间不立即起动作，
-      // 等摘完耳机后 advanceHeadphones 会按排队的手动动作继续。
+      // 仅不兼容的动作排队等摘耳机，其余动作可直接开始。
       if (!actionRequiresHeadphonesOff(requested)) headphones.cancelPendingIdle(now);
       activeIdle = null;
       idleExit = null;
@@ -2484,6 +2515,7 @@ async function startBearScene(
   if (!peerMode) {
   window.addEventListener('keydown', (event) => {
     if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
+    if (!event.repeat && finishAway()) return;
     recordActivity();
     if (isInteractionBlocked()) return;
     if (event.target instanceof Element && header.contains(event.target)
@@ -2851,6 +2883,7 @@ async function startBearScene(
 
   if (!peerMode) {
   canvas.addEventListener('pointerdown', (event) => {
+    if (finishAway()) return;
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null || pendingExit) return;
     if (!inputEnabled || isInteractionBlocked()) {
       if (event.isPrimary) startPetDragging();
@@ -3178,6 +3211,8 @@ async function startBearScene(
         return;
       }
       if (!inputEnabled || isHidden() || exitStartedAt !== null || pendingExit) return;
+      if ((payload.kind === 'key' || payload.kind === 'backgroundKey' || payload.kind === 'mouseButton')
+        && payload.down && finishAway()) return;
       recordActivity();
       if (isInteractionBlocked()) return;
       if (payload.kind === 'mouse') {
@@ -3209,7 +3244,7 @@ async function startBearScene(
     });
     void petWindow.listen<{ kind?: string; ms?: number | null }>('peer-action', ({ payload }) => {
       // 对方在右键菜单里对我触发的动作（叠叠乐）：像本机点菜单一样演；startIdle 会广播 anim 给对方。
-      if (payload?.kind === 'headStack') triggerInteraction('headStack');
+      if (payload?.kind === 'headStack' && !awayKind()) triggerInteraction('headStack');
     });
     void petWindow.listen('pet-exit', () => {
       if (exitStartedAt !== null || pendingExit) return;
@@ -3521,7 +3556,7 @@ async function startBearScene(
   }
 
   function setPeerIdle(kind: string, on: boolean, ms?: number | null, elapsed?: number | null): void {
-    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep') {
+    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep' && kind !== 'cellExperiment') {
       if (!isShortIdle(kind) || (!isAiAction(kind) && !actionRegistry.findMenuAction(kind))) return;
     }
     const now = performance.now();
@@ -3529,7 +3564,7 @@ async function startBearScene(
       // Rust 的 anim 帧把缺省的 ms/elapsed 序列化成 null（不是 undefined）；先归一化，
       // 免得 null 被当成「有 ms」而在排队结束后算出 until = now 立刻收尾。
       const remainingMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined;
-      const manualNow = remainingMs !== undefined;
+      const manualNow = kind === 'cellExperiment' || kind === 'sleep' || remainingMs !== undefined;
       const already = typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed > 0 ? elapsed : 0;
       const needsOff = actionRequiresHeadphonesOff(kind);
       // 和主窗 triggerInteraction / triggerMenuInteraction 一致：远端动作到来就收掉出场，

@@ -52,6 +52,8 @@ const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
 const rootMenu = document.querySelector<HTMLDivElement>('#menu-root')!;
 let peerMode = false;
+const awayTrigger = document.querySelector<HTMLButtonElement>('#away-trigger')!;
+const awayMenu = document.querySelector<HTMLDivElement>('#submenu-away')!;
 const interactTrigger = document.querySelector<HTMLButtonElement>('#interact-trigger')!;
 const interactMenu = document.querySelector<HTMLDivElement>('#submenu-interact')!;
 const customInteractMenu = document.querySelector<HTMLDivElement>('#submenu-custom-interact')!;
@@ -103,6 +105,7 @@ const submenus: SubmenuDef[] = [
   { id: 'hat', trigger: hatTrigger, panel: hatMenu },
   { id: 'headphones', trigger: headphonesTrigger, panel: headphonesMenu },
   { id: 'interact', trigger: interactTrigger, panel: interactMenu },
+  { id: 'away', trigger: awayTrigger, panel: awayMenu },
   { id: 'scale', trigger: scaleTrigger, panel: scaleMenu },
   { id: 'opacity', trigger: opacityTrigger, panel: opacityMenu },
 ];
@@ -488,6 +491,7 @@ function applyMenuState(state: PetMenuState) {
   }
   renderDynamicMenus(state);
   const isBuiltin = state.isBuiltin !== false;
+  awayTrigger.hidden = !isBuiltin;
   const aiActions = isBuiltin ? state.aiActions ?? [] : [];
   interactMenu.querySelector<HTMLButtonElement>('[data-category="ai"]')!.hidden = !aiActions.length;
   renderActionButtons(categoryPanels.get('ai')!, aiActions);
@@ -705,7 +709,7 @@ for (const trigger of categoryTriggers) {
   });
 }
 
-for (const panel of categoryPanels.values()) {
+for (const panel of [awayMenu, ...categoryPanels.values()]) {
   panel.addEventListener('pointerenter', () => {
     clearTimers();
   });

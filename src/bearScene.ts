@@ -1,3 +1,4 @@
+import { drawExperiment, drawLabBench, drawExperimentProps } from './actions/cellExperiment/render';
 import { drawMusicEye, drawMusicNotes, type MusicPose } from './musicMotion';
 import { EARPODS_MODEL_ID, isBeihaiBearColor, type WornHeadphones } from './accessories';
 import { drawWornEarPods, type EarCenters } from './earPods';
@@ -479,6 +480,7 @@ function headPose(
   const angle = -0.035 * leftTurn - 0.018 * leftPress + 0.021 * rightTurn + 0.005 * rightPress * (right?.headTurn ?? 0);
   const squeeze = rub.amount * clamp(0.30 + rub.y / 115, 0, 1);
 
+  const lab = deskIdle?.kind === 'cellExperiment' ? deskIdle.pose : null;
   const phone = deskIdle?.kind === 'phone' ? deskIdle.pose : null;
   const tea = deskIdle?.kind === 'tea' ? deskIdle.pose : null;
   const boba = deskIdle?.kind === 'boba' ? deskIdle.pose : null;
@@ -489,8 +491,8 @@ function headPose(
   const sleep = deskIdle?.kind === 'sleep' ? deskIdle.pose : null;
   const whistle = deskIdle?.kind === 'whistle' ? deskIdle.pose : null;
   const nosePick = deskIdle?.kind === 'nosePick' && deskIdle.pose.expression > 0.003 ? deskIdle.pose : null;
-  const idleDx = phone ? phone.hunch * 1.4 + phone.headExtraX : tea ? tea.headDx : boba ? boba.headDx : sleep ? sleep.headDx : 0;
-  const idleDy = phone ? phone.hunch * 10.2 + phone.headExtraY : tea ? tea.headDy : boba ? boba.headDy
+  const idleDx = lab ? lab.dx : phone ? phone.hunch * 1.4 + phone.headExtraX : tea ? tea.headDx : boba ? boba.headDx : sleep ? sleep.headDx : 0;
+  const idleDy = lab ? lab.dy : phone ? phone.hunch * 10.2 + phone.headExtraY : tea ? tea.headDy : boba ? boba.headDy
     : eatPose ? eatPose.headNod * 1.2 : sleep ? sleep.headDy : whistle?.headRise ?? 0;
   const idleRot = phone ? phone.hunch * 0.02 + phone.headExtraRot : tea ? tea.headRot : boba ? boba.headRot : sleep ? sleep.headRot : 0;
   const idleScaleX = phone ? 1 - phone.headSquash : boba ? boba.headSquashX : cola ? 1 - 0.008 * cola.suck : sleep ? sleep.headSquashX : 1;
@@ -669,7 +671,12 @@ function drawHead(
       ctx.translate(-111, -109);
     }
     ctx.lineWidth = 2.9;
-    if (music && music.lid > .001) {
+    if (deskIdle?.kind === 'cellExperiment') {
+      const { blink, focus, write, dish } = deskIdle.pose;
+      ctx.translate(3 * focus - 2 * write, 4 * write + 5 * dish);
+      drawMorphEye(ctx, 84.5, 108.5, 1 - Math.max(blink, focus));
+      drawMorphEye(ctx, 137.5, 109.5, 1 - blink);
+    } else if (music && music.lid > .001) {
       drawMusicEye(ctx, 84.5, 108.5 + faceTurn, music.lid);
       drawMusicEye(ctx, 137.5, 109.5 - faceTurn, music.lid);
     } else if (whistle) {
@@ -1138,6 +1145,7 @@ export function drawBearScene(
   const rhythm = music?.amount ?? 0;
   const { mouse } = workstation;
   const seatBlend = chair?.seatBlend ?? 0;
+  const lab = deskIdle?.kind === 'cellExperiment' ? deskIdle.pose : null;
   const phone = deskIdle?.kind === 'phone' ? deskIdle.pose : null;
   const tea = deskIdle?.kind === 'tea' ? deskIdle.pose : null;
   const boba = deskIdle?.kind === 'boba' ? deskIdle.pose : null;
@@ -1147,7 +1155,7 @@ export function drawBearScene(
   const cookie = deskIdle?.kind === 'cookie' ? deskIdle.pose : null;
   const sleep = deskIdle?.kind === 'sleep' ? deskIdle.pose : null;
   const nosePick = deskIdle?.kind === 'nosePick' ? deskIdle.pose : null;
-  const idleBusy = phone ? phone.pawBlend : tea ? tea.armReach : boba ? boba.armReach : cola ? cola.armReach : noodle ? noodle.armReach : drumstick ? drumstick.armReach : cookie ? cookie.armReach : sleep ? sleep.pawFold : 0;
+  const idleBusy = lab ? lab.amount : phone ? phone.pawBlend : tea ? tea.armReach : boba ? boba.armReach : cola ? cola.armReach : noodle ? noodle.armReach : drumstick ? drumstick.armReach : cookie ? cookie.armReach : sleep ? sleep.pawFold : 0;
   const pawFree = 1 - idleBusy;
   const leftReach = smoothStep(leftMotion?.swing ?? 0) * pawFree;
   // 抠鼻的爪子收回来时，画面右侧的爪子才逐渐接过按键。
@@ -1268,7 +1276,7 @@ export function drawBearScene(
       const torso = paintSilhouette(ctx, plainDesk && left === restingPaw && !right && !shoulderOverlap
         ? restingTorso : torsoPaths(left, right, neckLift, shoulderOverlap, rhythm));
       localBodies?.push(torso);
-      const restFade = phone ? pawFree : 1;
+      const restFade = phone || lab ? pawFree : 1;
       if (restFade > 0.01) drawPaws(ctx, left, right, false, shoulderOverlap, localBodies, restFade, rhythm);
     }
     if (localBodies) {
@@ -1298,7 +1306,7 @@ export function drawBearScene(
     drawChairFeet(ctx, character, chair, tabletop, false);
     ctx.restore();
   }
-  const collarVis = sleep ? 1 - smoothStep((sleep.sleepPose - 0.55) / 0.30) : 1;
+  const collarVis = lab ? pawFree : sleep ? 1 - smoothStep((sleep.sleepPose - 0.55) / 0.30) : 1;
   if (character === '一二' && music && bodyPaths) {
     drawMusicCollar(ctx, pose.transform, bodyPaths);
   } else if (character === '一二' && collarVis > 0.01) {
@@ -1349,7 +1357,8 @@ export function drawBearScene(
     } else if (earlyKeys) {
       drawMouse(ctx, mouse, character === '一二', workstation.devicesFacePet, buttons);
     } else {
-      drawWorkstation(ctx, workstation, character, workstationOpacity * (1 - (chair?.desk ?? 0)));
+      drawWorkstation(ctx, workstation, character, workstationOpacity * (1 - (chair?.desk ?? 0)) * (1 - (lab?.amount ?? 0)));
+      if (lab) drawLabBench(ctx, lab.amount, bearToScene, character === '布布');
     }
   }
 
@@ -1368,6 +1377,7 @@ export function drawBearScene(
     ctx.restore();
   }
   // 肩膀探向前排时，头只跟进一部分，留出键帽上方的视线。
+  if (lab) drawExperiment(ctx, lab, colors[character].fur);
   const head = drawHead(ctx, pose, sweat, bodyPaths, headphones, sceneTransform);
   ctx.restore();
   if (head.earPods) {
@@ -1390,7 +1400,9 @@ export function drawBearScene(
   if (chair && chair.scoop > 0) {
     drawScoopingFish(ctx, character, chair.scoop);
   }
-  if (phone) {
+  if (lab) {
+    drawExperimentProps(ctx, lab, bodyInScene);
+  } else if (phone) {
     drawPhoneAndPaws(ctx, character, phone, torsoDx, torsoDy, bearToScene);
   } else if (tea) {
     drawTeaMugAndArms(ctx, character, tea, bearToScene);
