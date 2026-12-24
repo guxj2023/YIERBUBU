@@ -1104,6 +1104,23 @@ function installPetMock(pack, mac = false) {
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: false });
       tick(500);
 
+      // A Caps Lock toggle may have no matching keyup, or keyup may come from a different source.
+      const keyStatus = () => document.querySelector('#press-status').textContent;
+      const capsLockKey = { code: 'CapsLock' };
+      window.dispatchEvent(new KeyboardEvent('keydown', capsLockKey));
+      window.dispatchEvent(new KeyboardEvent('keydown', { ...capsLockKey, repeat: true }));
+      emit('pet-input', { kind: 'key', ...capsLockKey, down: false });
+      tick(2000);
+      check(keyStatus().includes('松开 Caps'), 'Caps Lock stayed down after a cross-source release');
+      emit('pet-input', { kind: 'backgroundKey', ...capsLockKey, down: true });
+      tick(2000);
+      check(keyStatus().includes('松开 Caps'), 'Caps Lock waited for a missing keyup');
+      emit('pet-input', { kind: 'backgroundKey', code: 'ShiftLeft', down: true });
+      tick(2000);
+      check(keyStatus().includes('按下'), 'A held Shift was released early');
+      emit('pet-input', { kind: 'backgroundKey', code: 'ShiftLeft', down: false });
+      tick(500);
+
       // Simulate Win+L lock screen where key-up is lost and backend emits reset.
       emit('pet-input', { kind: 'backgroundKey', code: 'MetaLeft', down: true });
       emit('pet-input', { kind: 'backgroundKey', code: 'KeyL', down: true });

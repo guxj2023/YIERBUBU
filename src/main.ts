@@ -2486,10 +2486,13 @@ async function startBearScene(
       recordKeyPress();
     }
     const motion = motions.get(key) ?? { key, holds: 0, progress: 0, completingTap: false, lifting: false };
-    inputs.set(source, motion);
-    if (motion.holds++ > 0) {
-      if (fromKeyboard) scheduleMotion();
-      return;
+    // Caps Lock 切换时可能没有配对的松开事件，只播放完整的一次敲击。
+    if (key.code !== 'CapsLock') {
+      inputs.set(source, motion);
+      if (motion.holds++ > 0) {
+        if (fromKeyboard) scheduleMotion();
+        return;
+      }
     }
     // 鼠标已经停下后再敲键，及时收回鼠标爪恢复双手打字；若正在同步晃动鼠标则保留握鼠。
     if (mouseIdleTimer !== undefined && !hasHeldMouseButton() && performance.now() - lastMouseMoveAt > activeMouseGraceMs) {

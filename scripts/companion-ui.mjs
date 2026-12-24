@@ -188,6 +188,11 @@ function installPeerMock(restore = false) {
     tick(500);
     wearing();
 
+    window.__peer.onOp({ op: '按 CapsLock' });
+    tick(2000);
+    check(document.querySelector('#press-status').textContent.includes('松开 Caps'),
+      'Peer waited for a Caps Lock release');
+
     // Switching model while wearing: take off the old pair, then put on EarPods.
     state({ headphones: { on: true, color: '', model: 'earPods' }, music: false });
     await settle();
