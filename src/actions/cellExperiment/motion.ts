@@ -1,49 +1,76 @@
 // 只依赖已播放时长，重连时可直接取姿势，不需要重放之前的循环。
 export const experimentEnterMs = 2200;
 export const experimentExitMs = 1600;
-export const experimentCycleMs = 15000;
+const rowMs = 7500;
+export const experimentCycleMs = 2 * rowMs;
 const ease = (n: number) => {
   const t = Math.min(1, Math.max(0, n));
   return t * t * (3 - 2 * t);
 };
 
-// 笔尖与纸上笔迹共用同一条曲线。
+// 角色面向屏幕外，纸面坐标转 180°。笔尖和笔迹都从画面右下起笔。
 export function notePoint(row: number, progress: number) {
-  return { x: 100 + 19 * progress, y: 173 + 7 * row + Math.sin(progress * 22) };
+  const stroke = progress * Math.PI * (row ? 9 : 8);
+  return {
+    x: 82 - 20 * progress + 0.42 * Math.sin(stroke),
+    y: 183 - 7 * row - 1.15 * Math.sin(stroke) - 0.45 * Math.sin(1.5 * stroke),
+  };
 }
 
 export function experimentPose(elapsed: number, exit = 0) {
-  const t = Math.max(0, elapsed - experimentEnterMs) % experimentCycleMs;
-  const amount = ease((elapsed - 550) / 1450) * (1 - ease(exit / experimentExitMs));
-  const phase = (start: number, end: number, ramp = 750) =>
-    ease((t - start) / ramp) * ease((end - t) / ramp) * amount;
+  const cycle = Math.max(0, elapsed - experimentEnterMs) % experimentCycleMs;
+  const row = cycle < rowMs ? 0 : 1;
+  const t = cycle % rowMs;
+  // 台面先遮住键盘，镜架和本子就位后再伸爪。中途取消从当前进度收回。
+  const stage = ease(elapsed / 1950) * (1 - ease(exit / experimentExitMs));
+  const table = ease(stage / 0.44);
+  const keyboard = 1 - ease((stage - 0.24) / 0.2);
+  const bench = ease((stage - 0.4) / 0.31);
+  const amount = ease((stage - 0.49) / 0.51);
+  const phase = (start: number, full: number, release: number, end: number) =>
+    ease((t - start) / (full - start)) * ease((end - t) / (end - release));
 
-  // 抬头时就开始拿笔，记录收尾时另一只爪子接着举起培养皿。
-  const focus = phase(0, 5900, 950);
-  const write = phase(5350, 10200);
-  const dish = phase(9650, experimentCycleMs, 1100);
-  const breath = Math.sin(elapsed / 740);
-  // 每行写完先抬笔，再回到下一行的起点。
-  const first = ease((t - 6100) / 1350);
-  const next = ease((t - 7450) / 550);
-  const second = ease((t - 8000) / 1350);
-  const point = notePoint(next, first - next + second);
-  const lift = 4 * next * (1 - next);
-  const angle = 1.45 - 0.87 * write;
-  const tipX = 98 + write * (point.x - 98);
-  const tipY = 178 + write * (point.y - 178 - 6 * lift);
-  const ink = 1 - ease((t - 13000) / 2000);
+  // 眼睛先换目标，再抬头离开目镜，最后才转腕落笔。写完反过来收笔。
+  const focus = phase(0, 820, 2820, 3820);
+  const look = phase(0, 460, 2590, 3120);
+  const read = phase(2620, 3420, 6060, 6830);
+  const bend = phase(3000, 3960, 6320, 7170);
+  const write = phase(3160, 4050, 6200, rowMs);
+  const breath = Math.sin(t * 4 * Math.PI / rowMs);
+  const rise = phase(2680, 3210, 3280, 3900) + phase(6260, 6820, 6880, rowMs);
+
+  // 两组笔画之间稍顿。视线先行，头只跟随大方向，不跟着每一笔抖。
+  const progress = row
+    ? 0.62 * ease((t - 4100) / 1030) + 0.38 * ease((t - 5250) / 780)
+    : 0.42 * ease((t - 4100) / 780) + 0.58 * ease((t - 5000) / 1030);
+  const follow = ease((t - 4270) / 1900);
+  const point = notePoint(row, progress);
+  const lift = 4 * write * (1 - write);
+  const ready = phase(2340, 2970, 3090, 3690);
+  const angle = 0.90 - 0.14 * ready - write * (0.47 + 0.17 * progress - 0.020 * Math.sin(progress * Math.PI * 4));
+  const tipX = 91 + write * (point.x - 91) + 2 * lift + 2 * ready;
+  const tipY = 179 + write * (point.y - 179) - 7 * lift - 2 * ready - 9 * (1 - amount);
   return {
-    elapsed, amount, focus, write, dish,
-    dx: 11 * focus - 2 * dish - 3 * write,
-    dy: 2 * focus + 2 * write + amount * (breath - 5),
-    blink: amount * Math.max(0, 1 - Math.abs(elapsed % 4200 - 3000) / 180),
-    // 左爪一直扶着底座，只有取培养皿时才离开。右爪的笔尖与爪心共用轨迹。
-    left: { x: 161 - 25 * dish, y: 174 - 11 * dish },
-    pen: { x: tipX, y: tipY, angle, first, second, ink },
+    elapsed, keyboard, table, bench, benchY: 10 * (1 - bench), amount,
+    focus: amount * focus, write: amount * write,
+    dx: amount * (12 * focus - (5 + 4 * follow) * bend),
+    dy: amount * (-5 + 1.4 * breath + 1.5 * focus + 3.5 * bend - 2 * rise),
+    tilt: amount * (0.033 * focus - (0.017 + 0.022 * follow) * bend),
+    squash: amount * (0.012 * focus + 0.016 * bend - 0.009 * rise + 0.004 * breath),
+    gazeX: amount * (3 * look + read * (-2 - 5 * ease((t - 3870) / 1910))),
+    gazeY: amount * ((8 - row) * read - look),
+    wink: amount * phase(390, 680, 3070, 3250),
+    blink: amount * (phase(2940, 3070, 3110, 3250) + phase(6370, 6500, 6540, 6680)),
+    left: { x: 161, y: 174 },
+    pen: {
+      x: tipX, y: tipY, angle,
+      first: row ? 1 : progress, second: row ? progress : 0,
+      ink: 1 - ease((cycle - 13800) / 1200),
+    },
+    // 在笔尖坐标系里，爪心位于笔杆右侧，随转腕一起旋转。
     right: {
-      x: tipX - 18 * Math.sin(angle),
-      y: tipY - 18 * Math.cos(angle),
+      x: tipX - 17 * Math.sin(angle) + 5 * Math.cos(angle),
+      y: tipY - 17 * Math.cos(angle) - 5 * Math.sin(angle),
     },
   };
 }
