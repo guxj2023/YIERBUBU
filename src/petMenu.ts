@@ -1,26 +1,11 @@
 import './petMenu.css';
+import { headphonePreference } from './accessories';
+import { renderHeadphonesMenu, type HeadphoneAction, type MenuHeadphones } from './companion/headphoneMenu';
+import { createMenuSliders, type SliderAction } from './companion/menuSliders';
 import type { Character } from './bearScene';
 import type { MenuActionSummary } from './characters/types';
 import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type PetPreferences } from './desktopApi';
 import { createRoomPanel, type MenuRoom } from './companion/roomPanel';
-import {
-  AIRPODS_MAX_COLORS,
-  BEIHAI_BEAR_COLORS,
-  BEIHAI_BEAR_MODEL_ID,
-  BUILTIN_AIRPODS_MAX_ID,
-  EARPODS_MODEL_ID,
-  HEADPHONE_MODELS,
-  headphonePreference,
-  resolveAirPodsMaxColor,
-  resolveBeihaiBearColor,
-} from './accessories';
-
-interface MenuHeadphones {
-  enabled: boolean;
-  model: string;
-  color: string;
-}
-
 interface PetMenuState {
   paused: boolean;
   character: Character;
@@ -56,14 +41,11 @@ type MenuActionPayload =
   | { interactAction: { actionId: string; selectionVersion: number } }
   | { hat: string }
   | { headphones: boolean }
-  | { headphoneModel: string }
-  | { headphoneColor: string }
-  | { scale: number }
-  | { opacity: number }
+  | HeadphoneAction
+  | SliderAction
   | { touchPeer: { kind: 'rub' | 'pinch' | 'headStack' } };
 type CategoryId = 'eat' | 'drink' | 'do';
 
-/** 尺寸 / 透明度滑条范围写在 pet-menu.html 的 min/max，与 desktop.rs 的 SCALE_RANGE / OPACITY_RANGE 一致。 */
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
@@ -85,12 +67,8 @@ const headphonesOptions = document.querySelector<HTMLDivElement>('#headphones-op
 const roomSection = document.querySelector<HTMLDivElement>('#room-section')!;
 const scaleTrigger = document.querySelector<HTMLButtonElement>('#scale-trigger')!;
 const scaleMenu = document.querySelector<HTMLDivElement>('#submenu-scale')!;
-const scaleSlider = document.querySelector<HTMLInputElement>('#scale-slider')!;
-const scaleNumber = document.querySelector<HTMLInputElement>('#scale-number')!;
 const opacityTrigger = document.querySelector<HTMLButtonElement>('#opacity-trigger')!;
 const opacityMenu = document.querySelector<HTMLDivElement>('#submenu-opacity')!;
-const opacitySlider = document.querySelector<HTMLInputElement>('#opacity-slider')!;
-const opacityNumber = document.querySelector<HTMLInputElement>('#opacity-number')!;
 const exclusiveInteract = document.querySelector<HTMLButtonElement>('#exclusive-interact')!;
 
 const categoryTriggers = [...interactMenu.querySelectorAll<HTMLButtonElement>('[data-category]')];
@@ -458,102 +436,6 @@ function applyCharacter(character: Character) {
 
 // ---- 动态子菜单（耳机 / 尺寸 / 透明度 / 房间） ----
 
-function groupLabel(text: string): HTMLDivElement {
-  const label = document.createElement('div');
-  label.className = 'menu-group-label';
-  label.setAttribute('role', 'presentation');
-  label.textContent = text;
-  return label;
-}
-
-function radioButton(label: string, checked: boolean): HTMLButtonElement {
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.setAttribute('role', 'menuitemradio');
-  btn.setAttribute('aria-checked', String(checked));
-  btn.textContent = label;
-  return btn;
-}
-
-function colorButton(label: string, swatch: string | undefined, checked: boolean): HTMLButtonElement {
-  const btn = radioButton('', checked);
-  if (swatch) {
-    const dot = document.createElement('span');
-    dot.className = 'menu-swatch';
-    dot.style.background = swatch;
-    dot.setAttribute('aria-hidden', 'true');
-    btn.append(dot);
-  }
-  btn.append(document.createTextNode(label));
-  return btn;
-}
-
-/** 键盘选中后菜单会重绘：记下焦点项目的标识，重绘后把焦点还回去。 */
-function headphoneFocusSelector(active: Element | null): string | null {
-  if (!(active instanceof HTMLButtonElement) || !headphonesMenu.contains(active)) return null;
-  if (active.dataset.hpModel) return `[data-hp-model="${active.dataset.hpModel}"]`;
-  if (active.dataset.hpColor) return `[data-hp-color="${active.dataset.hpColor}"]`;
-  return null;
-}
-
-function renderHeadphonesMenu(state: PetMenuState): void {
-  const hp = state.headphones ?? { enabled: false, model: BUILTIN_AIRPODS_MAX_ID, color: '' };
-  const character = state.character === '布布' ? '布布' : '一二';
-  const refocus = headphoneFocusSelector(document.activeElement);
-  headphonesOptions.replaceChildren();
-
-  // 「戴耳机」开关在选项上面；关着时选项整块隐藏。勾选就是当前戴的型号 / 配色。
-  headphonesOptions.append(groupLabel('型号'));
-  for (const model of HEADPHONE_MODELS) {
-    const btn = radioButton(model.label, hp.model === model.id);
-    btn.dataset.hpModel = model.id;
-    btn.addEventListener('click', () => {
-      if (hp.enabled && hp.model === model.id) return;
-      void applyMenuAction({ headphoneModel: model.id });
-    });
-    headphonesOptions.append(btn);
-  }
-
-  const colors: readonly { id: string; label: string; swatch?: string }[] = hp.model === BEIHAI_BEAR_MODEL_ID
-    ? BEIHAI_BEAR_COLORS
-    : hp.model === EARPODS_MODEL_ID
-      ? []
-      : AIRPODS_MAX_COLORS;
-  headphonesOptions.append(groupLabel('颜色'));
-  if (colors.length > 0) {
-    // 配色横排（3 个/行）；没戴时也展开，选配色即戴上。面板高度不随佩戴开关 / 型号变化。
-    const colorOptions = document.createElement('div');
-    colorOptions.className = 'menu-color-options';
-    colorOptions.setAttribute('role', 'group');
-    colorOptions.setAttribute('aria-label', '颜色');
-    const activeColor = hp.model === BEIHAI_BEAR_MODEL_ID
-      ? (BEIHAI_BEAR_COLORS.some((c) => c.id === hp.color) ? hp.color : resolveBeihaiBearColor(character, hp.color))
-      : resolveAirPodsMaxColor(character, hp.color);
-    for (const color of colors) {
-      const btn = colorButton(color.label, color.swatch, color.id === activeColor);
-      btn.dataset.hpColor = color.id;
-      btn.addEventListener('click', () => {
-        if (hp.enabled && color.id === activeColor) return;
-        void applyMenuAction({ headphoneColor: color.id });
-      });
-      colorOptions.append(btn);
-    }
-    headphonesOptions.append(colorOptions);
-  } else {
-    // BearPods 没有配色：留同样高的占位，切型号时面板高度不变。
-    const note = document.createElement('div');
-    note.className = 'menu-color-empty';
-    note.setAttribute('aria-hidden', 'true');
-    note.textContent = '这个型号没有配色';
-    headphonesOptions.append(note);
-  }
-
-  if (refocus) {
-    const target = headphonesOptions.querySelector<HTMLButtonElement>(refocus);
-    (target ?? menuItems(headphonesOptions)[0])?.focus({ preventScroll: true });
-  }
-}
-
 /** 子菜单里的佩戴开关 + 选项显隐：关着只留开关，打开才显示款式 / 型号与配色。 */
 function renderAccessoryMenus(state: PetMenuState): void {
   const hatWorn = typeof state.hat === 'string' && state.hat !== 'none';
@@ -562,25 +444,7 @@ function renderAccessoryMenus(state: PetMenuState): void {
   const headphonesWorn = state.headphones?.enabled === true;
   headphonesToggle.setAttribute('aria-checked', String(headphonesWorn));
   headphonesOptions.hidden = !headphonesWorn;
-}
-
-interface SliderControl {
-  kind: 'scale' | 'opacity';
-  slider: HTMLInputElement;
-  number: HTMLInputElement;
-}
-
-const scaleControl: SliderControl = { kind: 'scale', slider: scaleSlider, number: scaleNumber };
-const opacityControl: SliderControl = { kind: 'opacity', slider: opacitySlider, number: opacityNumber };
-const sliderControls: readonly SliderControl[] = [scaleControl, opacityControl];
-
-function renderSliderControl(control: SliderControl, value: number): void {
-  const min = Number(control.slider.min);
-  const max = Number(control.slider.max);
-  const clamped = Math.min(max, Math.max(min, Math.round(value)));
-  control.slider.value = String(clamped);
-  control.number.value = String(clamped);
-  control.slider.style.setProperty('--fill', `${((clamped - min) / (max - min)) * 100}%`);
+  renderHeadphonesMenu(headphonesOptions, state, applyMenuAction);
 }
 
 let preferenceQueue: Promise<void> = Promise.resolve();
@@ -597,68 +461,12 @@ function applyMenuAction(action: MenuActionPayload): Promise<void> {
   return preferenceQueue;
 }
 
-const pendingSliderChanges: Partial<Record<SliderControl['kind'], number>> = {};
-let sliderApplyRunning = false;
-
-/** 拖动只保留最后一个待发值，中间值合并掉，避免对主窗连续 resize。 */
-function queueSliderChange(kind: SliderControl['kind'], value: number): void {
-  if (currentState) currentState[kind] = value;
-  pendingSliderChanges[kind] = value;
-  if (sliderApplyRunning) return;
-  sliderApplyRunning = true;
-  void (async () => {
-    while (pendingSliderChanges.scale !== undefined || pendingSliderChanges.opacity !== undefined) {
-      const scale = pendingSliderChanges.scale;
-      if (scale !== undefined) {
-        delete pendingSliderChanges.scale;
-        await applyMenuAction({ scale });
-      }
-      const opacity = pendingSliderChanges.opacity;
-      if (opacity !== undefined) {
-        delete pendingSliderChanges.opacity;
-        await applyMenuAction({ opacity });
-      }
-    }
-    sliderApplyRunning = false;
-  })();
-}
-
-function commitSlider(control: SliderControl, value: number): void {
-  renderSliderControl(control, value);
-  queueSliderChange(control.kind, Number(control.slider.value));
-}
-
-for (const control of sliderControls) {
-  const { slider, number } = control;
-  slider.addEventListener('input', () => {
-    commitSlider(control, Number(slider.value));
-  });
-  number.addEventListener('input', () => {
-    if (!/^\d+$/.test(number.value)) return;
-    const value = Number(number.value);
-    if (value < Number(slider.min) || value > Number(slider.max)) return;
-    commitSlider(control, value);
-  });
-  number.addEventListener('change', () => {
-    const parsed = number.value.trim() === '' ? Number.NaN : Number(number.value);
-    const min = Number(slider.min);
-    const max = Number(slider.max);
-    const previous = Number(slider.value);
-    const clamped = Number.isFinite(parsed)
-      ? Math.min(max, Math.max(min, Math.round(parsed)))
-      : previous;
-    renderSliderControl(control, clamped);
-    if (clamped !== previous) queueSliderChange(control.kind, clamped);
-  });
-}
-
+const renderSliders = createMenuSliders(() => currentState, applyMenuAction);
 const renderRoom = createRoomPanel(roomSection, refresh);
 
 function renderDynamicMenus(state: PetMenuState): void {
   renderAccessoryMenus(state);
-  renderHeadphonesMenu(state);
-  if (typeof state.scale === 'number') renderSliderControl(scaleControl, state.scale);
-  if (typeof state.opacity === 'number') renderSliderControl(opacityControl, state.opacity);
+  renderSliders(state);
   renderRoom(state);
 }
 
@@ -1071,7 +879,6 @@ void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
   // 滑条在拖动中由控件自己持有最新值，这里不把输入框改回广播值；根菜单两行与选项立即重绘。
   applyHat(currentState.hat);
   renderAccessoryMenus(currentState);
-  renderHeadphonesMenu(currentState);
   if (openSubmenuId === 'hat' || openSubmenuId === 'headphones') repositionOpenPanels(true);
 }).catch(console.error);
 void currentWindow?.listen('pet-menu-opened', () => {
