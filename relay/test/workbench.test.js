@@ -451,3 +451,32 @@ test('房间等宽换行，成员和虚拟用户纵排，未入房成员始终�
     assert(await evaluate('Array.from(document.querySelectorAll("#t-rooms, .room-block, .room-block-head, .bot")).every(el => el.scrollWidth <= el.clientWidth)'));
   }
 });
+
+test('顶栏版本链接只带分享码，下载卡片标明各平台的实际版本', { timeout: 30000 }, async t => {
+  const browser = await openBrowser(t);
+  if (!browser) return;
+  const { send, evaluate, waitFor } = browser;
+  const { base } = await startRelay(t, 'only-for-test');
+  const files = require('../src/download').buildDownloadFiles('0.7.0', {
+    origin: base, versions: { windows: '0.7.0', macos: '0.5.0', linux: '0.6.0' },
+  });
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    const previousFetch = window.fetch;
+    window.fetch = (url, args) => url.startsWith('/download-info')
+      ? Promise.resolve(Response.json({ version: '0.7.0', files: ${JSON.stringify(files)} }))
+      : url.startsWith('/release') ? Promise.resolve(Response.json({ version: '0.7.0' })) : previousFetch(url, args);
+  ` });
+  await send('Page.navigate', { url: base + '/?admin=only-for-test&sharecode=CODE%2B1&extra=1#private' });
+  await waitFor('document.querySelector("#s-release")?.textContent.includes("v0.7.0")');
+  const href = await evaluate('document.querySelector("#s-release").href');
+  assert.equal(href, base + '/download?sharecode=CODE%2B1');
+  assert(await evaluate('!!document.querySelector("#s-release[target=_blank][rel~=noreferrer] svg")'));
+  await send('Page.navigate', { url: href });
+  await waitFor('document.querySelectorAll(".platform").length === 3');
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll(".platform a"), a => [a.textContent,a.href])'),
+    files.map(f => ['下载 ' + f.label + ' v' + f.version, f.url]));
+  for (const width of [320, 721, 1280]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+    assert(await evaluate('document.documentElement.scrollWidth <= innerWidth'), String(width));
+  }
+});

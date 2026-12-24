@@ -31,9 +31,12 @@ const els = {
   uptime: document.getElementById('s-uptime'),
   version: document.getElementById('s-version'),
   release: document.getElementById('s-release'),
+  releaseLabel: document.getElementById('s-release-label'),
   pushUpdate: document.getElementById('s-push-update'),
   sub: document.getElementById('sub'),
 };
+
+if (sharecode()) els.release.href = '/download?sharecode=' + encodeURIComponent(sharecode());
 
 function pad2(n) {
   return String(n).padStart(2, '0');
@@ -58,8 +61,8 @@ function showRelease(data) {
   const version = data.version;
   if (version) {
     const stamp = localStamp(data.pubDate, false);
-    els.release.textContent = '客户端 v' + version + (stamp ? ' · ' + stamp : '');
-    const details = [`最新客户端 v${version}`];
+    els.releaseLabel.textContent = '客户端 v' + version + (stamp ? ' · ' + stamp : '');
+    const details = ['在新标签页打开下载页', `最新客户端 v${version}`];
     if (data.pubDate) details.push(`发布于 ${data.pubDate}`);
     if (data.minSupportedVersion) details.push(`最低支持 v${data.minSupportedVersion}`);
     if (Array.isArray(data.platforms) && data.platforms.length) details.push(`平台 ${data.platforms.join(' / ')}`);
@@ -69,14 +72,14 @@ function showRelease(data) {
     els.release.dataset.state = data.stale ? 'stale' : 'ok';
     return;
   }
-  els.release.textContent = '客户端 未发布';
-  els.release.title = `GitHub 上还没有 Release · 检查于 ${data.checkedAt || '未知'}`;
+  els.releaseLabel.textContent = '客户端 未发布';
+  els.release.title = `打开下载页 · GitHub 上还没有 Release · 检查于 ${data.checkedAt || '未知'}`;
   els.release.dataset.state = 'empty';
 }
 
 function showReleaseError(error) {
-  els.release.textContent = '客户端 读取失败';
-  els.release.title = `读取最新客户端版本失败：${error?.message || error || '未知错误'}`;
+  els.releaseLabel.textContent = '客户端 读取失败';
+  els.release.title = `打开下载页 · 读取最新客户端版本失败：${error?.message || error || '未知错误'}`;
   els.release.dataset.state = 'error';
 }
 

@@ -19,7 +19,10 @@
     <div class="meta">
       <button type="button" class="quiet" id="s-rankings" aria-haspopup="dialog">键鼠日榜</button>
       <button type="button" class="push-update" id="s-push-update" title="向所有在线客户端推送新版本提示">推送更新</button>
-      <span class="release" id="s-release" data-state="loading" title="最新客户端版本 / 发布时间">客户端 —</span>
+      <a class="release" id="s-release" data-state="loading" href="/download" target="_blank" rel="noopener noreferrer" title="在新标签页打开客户端下载页">
+        <span id="s-release-label">客户端 —</span>
+        <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2h5v5m0-5L7 9M6 3H3a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-3"/></svg>
+      </a>
       <span class="version" id="s-version" title="中继版本 / 本次启动时间">—</span>
       <button type="button" class="quiet" id="s-logout" hidden>退出登录</button>
     </div>

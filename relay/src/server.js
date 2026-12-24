@@ -26,7 +26,7 @@ const { createSessions } = require('./sessions');
 const {
   ADMIN_COOKIE, ADMIN_HEADER, cookieValue, isAdminRequest, isAdminToken, resolveAdminDigest,
 } = require('./auth');
-const { buildDownloadFiles } = require('./download');
+const { buildDownloadFiles, assetUrl, createInstallerProbe } = require('./download');
 const { resolvePublicFile } = require('./static');
 const { createRankings } = require('./rankings');
 const { MAX_NOTE, createNoteStore } = require('./notes');
@@ -112,9 +112,7 @@ const notes = createNoteStore();
 const rankings = createRankings();
 process.once('exit', rankings.flush);
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => process.exit(0));
-// 下载页的安装包存在性探测（HEAD 回源 GitHub），按版本缓存 60 秒。
-const ASSET_PROBE_TTL_MS = 60_000;
-const assetProbe = { version: '', at: 0, available: {} };
+const installerVersions = createInstallerProbe(UPDATER_GITHUB_REPO, fetchGithubUpdater);
 
 function updaterFilePath(name) {
   if (!UPDATER_NAME.test(name)) return null;
@@ -161,35 +159,6 @@ async function fetchGithubUpdater(url, timeoutMs, init = {}) {
   }
 }
 
-/**
- * 探测每个安装包在最新 Release 里是否存在。
- * GitHub 的 /releases/latest/download/<name> 对不存在的资产会先 302 再回 404，
- * 所以用 HEAD 跟随重定向，看最终状态码：404 视为「这次没出这个包」；
- * 限流 / 超时等异常保留入口（点下载时再报明确错误）。
- */
-async function installerAvailability(version, files) {
-  if (assetProbe.version === version && Date.now() - assetProbe.at < ASSET_PROBE_TTL_MS) {
-    return assetProbe.available;
-  }
-  const entries = await Promise.all(files.map(async ({ fileName }) => {
-    try {
-      const upstream = await fetchGithubUpdater(
-        `https://github.com/${UPDATER_GITHUB_REPO}/releases/latest/download/${encodeURIComponent(fileName)}`,
-        8_000,
-        { method: 'HEAD' },
-      );
-      if (upstream.body && typeof upstream.body.cancel === 'function') upstream.body.cancel().catch(() => {});
-      return [fileName, upstream.status !== 404];
-    } catch {
-      return [fileName, true];
-    }
-  }));
-  assetProbe.version = version;
-  assetProbe.at = Date.now();
-  assetProbe.available = Object.fromEntries(entries);
-  return assetProbe.available;
-}
-
 async function proxyUpdaterManifest(req, res) {
   let upstream;
   try {
@@ -232,7 +201,7 @@ async function proxyUpdaterFile(req, res, name) {
   let upstream;
   try {
     upstream = await fetchGithubUpdater(
-      `https://github.com/${UPDATER_GITHUB_REPO}/releases/latest/download/${encodeURIComponent(name)}`,
+      assetUrl(UPDATER_GITHUB_REPO, name),
       20_000,
     );
   } catch (error) {
@@ -338,13 +307,12 @@ const server = http.createServer((req, res) => {
       }
       const origin = requestOrigin(req);
       const sharecode = manifestSharecode(req);
-      const all = buildDownloadFiles(release.version, { origin, sharecode });
-      const available = await installerAvailability(release.version, all);
+      const versions = await installerVersions(release);
       sendJson(res, 200, {
         ok: true,
         version: release.version,
         pubDate: release.pubDate || '',
-        files: all.filter((file) => available[file.fileName] !== false),
+        files: buildDownloadFiles(release.version, { origin, sharecode, versions }),
       });
     }).catch((err) => {
       sendJson(res, 502, { ok: false, error: err?.message || 'release probe failed' });

@@ -157,6 +157,9 @@ svg { display: block; flex: none; }
   white-space: nowrap;
 }
 
+.release { gap: 5px; text-decoration: none; }
+.release:hover, .release:focus-visible { border-color: var(--accent); }
+.release:is(:hover, :focus-visible) svg { color: var(--accent); }
 .release[data-state="ok"],
 .release[data-state="stale"] { color: var(--text-2); }
 .release[data-state="error"] { color: var(--danger); }

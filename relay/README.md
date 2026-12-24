@@ -205,8 +205,8 @@ npm start            # 默认 3000，可用 PORT 改
 |---|---|
 | `/` | 密码模式下未登录时显示登录页，登录后显示工作台。未启用密码的部署对匿名访问返回空白 HTML（200） |
 | `POST /admin/session`、`GET /admin/logout` | 密码模式专用。登录成功时返回 204 和 HttpOnly 会话 Cookie，退出需带 `X-Relay-Action: logout` |
-| `/download` | 公开下载页：给朋友打开的静态页，列出最新版本三端安装包，不涉及任何成员信息 |
-| `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按版本缓存 60 秒探测 Release 里实际存在的包（`HEAD` 回源 GitHub，404 的跳过） |
+| `/download` | 公开下载页：给朋友打开的静态页，按平台列出最近可用的安装包，不涉及任何成员信息 |
+| `/download-info` | 公开下载页的数据：`{ok, version, pubDate, files:[{id,label,arch,version,hint,fileName,url}]}`；安装包地址走中继 `/updater/<别名>.bin?sharecode=...`；按平台探测，结果缓存 60 秒 |
 | `/health` | `{ok, version, startedAt, rooms, online, members}`，给健康检查（`online` 含没进房间的；`version` 取 `package.json` 或 `RELAY_VERSION`，`startedAt` 为进程启动时间 ISO 字符串，用来确认线上部署是否已更新） |
 | `GET /rankings` | 仅管理员可读。可选参数 `date=YYYY-MM-DD` 和 `metric=keys`（默认）、`clicks`、`scrolls` 或 `mousePx`。返回 `{ok, today, date, dates, metric, rows}`，行内包含排名、设备 ID、昵称、管理员备注和四项累计值 |
 | `/status` | 完整快照 JSON，给轮询兜底（含每个成员的 `ip`/`region` 与事件流水，只给管理员工作台用；也带 `version`/`startedAt`，工作台右上角据此显示中继版本与启动时间）；需要管理员权限 |
@@ -218,9 +218,11 @@ npm start            # 默认 3000，可用 PORT 改
 
 ## 公开下载页与工作台登录
 
-**下载页 `/download`** 给拿到链接的朋友用：页面只有静态壳，脚本请求 `/download-info` 拿到最新版本号和三端安装包的
+**下载页 `/download`** 给拿到链接的朋友用：页面只有静态壳，脚本请求 `/download-info` 拿到最新版本号和各平台可用安装包的
 中继下载地址（`/updater/<别名>.bin?sharecode=...`），点下载走中继代理缓存，不需要访问 GitHub；页面不链接工作台，
 也不展示任何在线成员信息。设置页「推荐给朋友」复制的就是 `https://<中继域名>/download?sharecode=<分享码>`。
+
+工作台顶栏的客户端版本在新标签页打开下载页，仅保留分享码。缺包时从 GitHub Releases 查找该平台较早的正式版本，API 限流时使用近期发布订阅。低于最低支持版本的包不展示。卡片标出安装包实际版本，按对应标签下载，自动更新清单保持不变。
 
 **工作台单独校验管理员身份**。每个客户端都带有中继域名和分享码，供联机与自动更新使用。
 成员 IP、归属地、操作流水和「推送更新」仅对管理员开放。

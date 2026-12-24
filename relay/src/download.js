@@ -16,7 +16,7 @@ const INSTALLERS = [
     label: 'macOS',
     arch: 'Apple 芯片 / Intel 通用',
     fileName: (version) => `YIERBUBU_${version}_universal.dmg`,
-    hint: '打开 dmg，把 YIERBUBU 拖进「应用程序」',
+    hint: '打开 DMG，拖入「应用程序」',
   },
   {
     id: 'windows',
@@ -30,7 +30,7 @@ const INSTALLERS = [
     label: 'Linux',
     arch: 'Ubuntu / Debian x86_64',
     fileName: (version) => `YIERBUBU_${version}_amd64.deb`,
-    hint: 'sudo apt install ./下载的 .deb 文件',
+    hint: '打开 DEB 包，按提示完成安装',
   },
 ];
 
@@ -45,17 +45,18 @@ function downloadUrl(origin, sharecode, fileName) {
  *   version   最新版本号（不带 v）
  *   origin    中继对外 origin
  *   sharecode 网关分享码
- *   available 可选 { [fileName]: boolean }，明确为 false 的安装包会被跳过
- *             （比如某次发版某个平台没出包）；null/不传则全部列出。
+ *   versions  各平台可下载的版本，缺少对应版本则跳过该平台。
  */
-function buildDownloadFiles(version, { origin, sharecode = '', available = null } = {}) {
+function buildDownloadFiles(version, { origin, sharecode = '', versions } = {}) {
   if (!version) return [];
   const files = [];
   for (const installer of INSTALLERS) {
-    const fileName = installer.fileName(version);
-    if (available && available[fileName] === false) continue;
+    const actual = versions ? versions[installer.id] : version;
+    if (!actual) continue;
+    const fileName = installer.fileName(actual);
     files.push({
       id: installer.id,
+      version: actual,
       label: installer.label,
       arch: installer.arch,
       hint: installer.hint,
@@ -66,4 +67,67 @@ function buildDownloadFiles(version, { origin, sharecode = '', available = null 
   return files;
 }
 
-module.exports = { INSTALLERS, downloadUrl, buildDownloadFiles };
+const stable = /^\d+\.\d+\.\d+$/;
+const compare = (a, b) => a.localeCompare(b, 'en', { numeric: true });
+
+// 仅对正式安装包定位到对应标签，更新清单和其他资源沿用原来的路径。
+function assetUrl(repo, name) {
+  const version = /^YIERBUBU_(\d+\.\d+\.\d+)_/.exec(name)?.[1];
+  const route = version && INSTALLERS.some(i => i.fileName(version) === name)
+    ? 'download/v' + version : 'latest/download';
+  return `https://github.com/${repo}/releases/${route}/${encodeURIComponent(name)}`;
+}
+
+async function history(repo, request) {
+  try {
+    const response = await request(`https://api.github.com/repos/${repo}/releases?per_page=100`, 4000);
+    if (response.ok) return (await response.json())
+      .filter(r => !r.draft && !r.prerelease && r.tag_name?.startsWith('v'))
+      .map(r => ({ version: r.tag_name.slice(1), assets: new Set(r.assets.map(a => a.name)) }));
+  } catch { /* 共享出口可能已耗尽 GitHub API 限额。 */ }
+  const feed = await request(`https://github.com/${repo}/releases.atom`, 4000);
+  if (!feed.ok) return [];
+  const tags = (await feed.text()).matchAll(/<id>tag:github.com,2008:Repository\/\d+\/v(\d+\.\d+\.\d+)<\/id>/g);
+  return Array.from(tags, m => ({ version: m[1] }));
+}
+
+// 缓存平台版本，不缓存请求方的域名、分享码或完整下载链接。
+function createInstallerProbe(repo, request, now = Date.now) {
+  let cache;
+  async function probe({ version, minSupportedVersion: minimum }) {
+    const versions = {};
+    const deadline = now() + 12_000;
+    async function find(installer, candidate) {
+      try {
+        const timeout = Math.min(4000, deadline - now());
+        if (timeout <= 0) return;
+        const res = await request(assetUrl(repo, installer.fileName(candidate)), timeout, { method: 'HEAD' });
+        if (res.ok) versions[installer.id] = candidate;
+      } catch { /* 单个平台不可达时继续展示其他平台。 */ }
+    }
+    await Promise.all(INSTALLERS.map(i => find(i, version)));
+    const missing = INSTALLERS.filter(i => !versions[i.id]);
+    if (!missing.length) return versions;
+    const older = (await history(repo, request).catch(() => []))
+      .filter(r => stable.test(r.version) && compare(r.version, version) < 0
+        && (!minimum || compare(r.version, minimum) >= 0))
+      .sort((a, b) => compare(b.version, a.version));
+    await Promise.all(missing.map(async i => {
+      for (const r of older) {
+        if (r.assets && !r.assets.has(i.fileName(r.version))) continue;
+        await find(i, r.version);
+        if (versions[i.id] || now() >= deadline) break;
+      }
+    }));
+    return versions;
+  }
+  return release => {
+    const key = release.version + ':' + (release.minSupportedVersion || '');
+    if (cache?.key !== key || now() >= cache.expires) {
+      cache = { key, expires: now() + 60_000, result: probe(release) };
+    }
+    return cache.result;
+  };
+}
+
+module.exports = { INSTALLERS, downloadUrl, buildDownloadFiles, assetUrl, createInstallerProbe };

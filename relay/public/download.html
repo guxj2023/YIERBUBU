@@ -164,9 +164,9 @@
   }
 
   .badge {
-    position: absolute;
-    top: 14px;
-    right: 14px;
+    margin-left: 8px;
+    vertical-align: middle;
+    font-weight: 500;
     padding: 1px 8px;
     border-radius: 999px;
     background: var(--accent-dim);
@@ -319,7 +319,7 @@
     </ul>
   </section>
 
-  <footer>安装包来自最新发布版本，下载走中继加速。</footer>
+  <footer>各平台分别提供最近可用的版本，下载走中继加速。</footer>
 </main>
 
 <script>
@@ -364,25 +364,29 @@
 
   function render(data) {
     versionEl.hidden = false;
-    versionEl.textContent = 'v' + data.version + (formatDate(data.pubDate) ? ' · ' + formatDate(data.pubDate) : '');
+    versionEl.textContent = '最新 v' + data.version + (formatDate(data.pubDate) ? ' · ' + formatDate(data.pubDate) : '');
     const current = detectPlatform();
     const cards = data.files.map((file) => {
       const card = make('article', 'platform' + (file.id === current ? ' is-current' : ''));
-      if (file.id === current) card.append(make('span', 'badge', '适合这台电脑'));
 
       const top = make('div', 'platform-top');
       const icon = make('span', 'platform-icon');
       icon.innerHTML = ICONS[file.id] || ICONS.linux;
       const names = make('div');
-      names.append(make('h3', '', file.label));
+      const version = file.version || data.version;
+      const title = make('h3', '', file.label);
+      if (file.id === current) title.append(make('span', 'badge', '本机'));
+      names.append(title);
       names.append(make('p', 'arch', file.arch));
       top.append(icon, names);
 
-      const link = make('a', 'btn', '下载 ' + file.label + ' 版');
+      const link = make('a', 'btn', '下载 ' + file.label + ' v' + version);
       link.href = file.url;
       link.rel = 'noopener';
 
-      card.append(top, make('p', 'hint', file.hint), link, make('p', 'file', file.fileName));
+      const hint = make('p', 'hint', file.hint);
+      if (version !== data.version) hint.prepend('新版暂未提供，可先下载旧版。', make('br'));
+      card.append(top, hint, link, make('p', 'file', file.fileName));
       return card;
     });
     platformsEl.replaceChildren(...cards);
@@ -407,7 +411,7 @@
       const res = await fetch(api('/download-info'), { cache: 'no-store' });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data.ok === false) throw new Error(data.error || ('HTTP ' + res.status));
-      if (!Array.isArray(data.files) || !data.files.length) throw new Error('这个版本还没有可下载的安装包');
+      if (!Array.isArray(data.files) || !data.files.length) throw new Error('暂时没有可下载的安装包');
       render(data);
     } catch (error) {
       showError('暂时获取不到最新版本：' + (error && error.message ? error.message : '网络错误'));
