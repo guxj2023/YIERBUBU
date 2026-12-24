@@ -11,6 +11,7 @@
     "tauri:build:local": "APPLE_SIGNING_IDENTITY=\"YIERBUBU Dev\" tauri build",
     "ybpack:validate": "node scripts/ybpack.mjs validate",
     "ybpack:pack": "node scripts/ybpack.mjs pack",
+    "release:retry": "node scripts/retry-release.mjs",
     "version:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
