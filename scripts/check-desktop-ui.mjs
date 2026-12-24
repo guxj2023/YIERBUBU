@@ -336,18 +336,40 @@ function installPetMock(pack, mac = false) {
         tick(5000);
         wearing('一二');
         experiment();
+        tick(550);
+        emit('pet-visible', false);
+        tick(3500);
+        emit('pet-visible', true);
         tick(7200);
         check(lab() && animCalls.at(-1)?.kind === 'cellExperiment' && animCalls.at(-1).on && animCalls.at(-1).ms === null,
           'Experiment should start without a deadline: ' + label());
         for (const payload of [{ kind: 'mouse', dx: 40, dy: 10 }, { kind: 'scroll' }, { kind: 'activity' },
+          { kind: 'mouseButton', button: 'middle', down: true }, { kind: 'mouseButton', button: 'middle', down: false },
           { kind: 'reset' }, { kind: 'key', code: 'KeyA', down: false }]) emit('pet-input', payload);
         requestAction('tea');
+        emit('peer-action', { kind: 'headStack' });
         tick(490000);
         check(lab(), 'Experiment interrupted by movement, AI or deep sleep: ' + label());
         for (const exit of [
-          () => emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: true }),
+          () => {
+            canvas.dispatchEvent(new MouseEvent('contextmenu', { button: 2 }));
+            emit('pet-input', { kind: 'backgroundKey', code: 'ArrowDown', down: true });
+            check(lab(), 'Navigating the menu ended the experiment');
+            emit('pet-menu-closed');
+            emit('pet-input', { kind: 'backgroundKey', code: 'KeyA', down: true });
+          },
           () => emit('pet-input', { kind: 'mouseButton', button: 'left', down: true }),
-          experiment,
+          () => {
+            // Native and browser events both arrive before the menu command.
+            emit('pet-input', { kind: 'mouseButton', button: 'right', down: true });
+            canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 2, pointerType: 'mouse', bubbles: true }));
+            canvas.dispatchEvent(new MouseEvent('contextmenu', { button: 2 }));
+            emit('pet-input', { kind: 'mouseButton', button: 'left', down: true });
+            tick(700);
+            check(lab(), 'Opening or navigating the menu ended the experiment');
+            experiment();
+            emit('pet-menu-closed');
+          },
         ]) {
           if (!lab()) { experiment(); tick(7200); }
           check(lab(), 'Experiment failed to restart');
@@ -357,7 +379,12 @@ function installPetMock(pack, mac = false) {
           tick(6200);
           wearing('一二');
         }
+        emit('pet-interact', 'headStack');
+        tick(550);
+        experiment();
         emit('pet-interact', 'sleep');
+        tick(2800);
+        check(label().includes('叠叠乐'), 'Away selection interrupted head stack');
         tick(30000);
         emit('pet-input', { kind: 'mouse', dx: 40, dy: 10 });
         check(label().includes('打瞌睡') && animCalls.at(-1)?.ms === null, 'Away sleep ended early: ' + label());

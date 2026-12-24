@@ -3390,6 +3390,7 @@ pub fn destroy_pet_menu(app: &AppHandle) {
         let _ = menu.hide();
         let _ = menu.destroy();
     }
+    let _ = app.emit_to("main", "pet-menu-closed", ());
     #[cfg(windows)]
     windows_topmost::reassert_if_topmost_lost(app);
 }
@@ -3586,7 +3587,9 @@ pub async fn open_pet_menu(
         .menu
         .clone();
     async_runtime::spawn_blocking(move || {
-        window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))
+        let result = window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y));
+        let _ = window.emit("pet-menu-closed", ());
+        result
     })
     .await
     .map_err(|error| error.to_string())?

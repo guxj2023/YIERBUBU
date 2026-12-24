@@ -227,6 +227,14 @@ function shortIdleAction(
   return undefined;
 }
 
+function isAway(kind: string | null) {
+  return kind === 'cellExperiment' || kind === 'sleep';
+}
+
+function isMenuIdle(kind: string) {
+  return kind === 'fishing' || kind === 'phone' || isAway(kind);
+}
+
 function isShortIdle(kind: string): kind is ShortIdleKind {
   return shortIdleAction(kind) !== undefined;
 }
@@ -365,6 +373,7 @@ async function startBearScene(
   }
   const canvasProjections: CanvasKeyProjection[] = [];
   let inputEnabled = true;
+  let petMenuOpen = false;
   let lowPowerMode = false;
   let activeIdle: { kind: IdleKind; startedAt: number; mode: InteractionMode; until?: number; aiRequest?: ShortIdleKind } | null = null;
   const cadence = new MotionCadence();
@@ -621,12 +630,14 @@ async function startBearScene(
       event.preventDefault();
       resetMouseButtons();
       clearMouseClickEffects(80);
+      petMenuOpen = true;
       void core.invoke('open_pet_menu', {
         x: event.clientX,
         y: event.clientY,
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
       }).catch((error: unknown) => {
+        petMenuOpen = false;
         console.error('打开桌宠菜单失败', error);
         status.textContent = '打开桌宠菜单失败';
       });
@@ -645,7 +656,8 @@ async function startBearScene(
   let windowVisible = true;
   let nativeReveal = false;
   function isHidden(): boolean {
-    return !windowVisible || (document.hidden && !nativeReveal);
+    // 透明的对方窗口即使显示在桌面上，WKWebView 也可能一直报告 hidden。
+    return !windowVisible || (!peerMode && document.hidden && !nativeReveal);
   }
 
   const restoreExternal = startupSelection && startupSelection.packId !== BUILTIN_PACK_ID;
@@ -691,6 +703,7 @@ async function startBearScene(
   let typingReady = 0;
   let mouseSwing = 0;
   let frameId: number | null = null;
+  let frameByTimer = false;
   let heldFrameTimer: number | undefined;
   let holdUntil = 0;
   let previousTime = 0;
@@ -1121,15 +1134,8 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    // 对方窗口不能自己挑动作演（否则对端明明在敲键，我这边却自顾自喝茶），
-    // 但**对端推来的**那段待机要按帧推进到自然结束 —— 它没有主窗的待机定时器，
-    // 不排这一下，补妆/喝茶就只演一格，然后一直定格。
-    // 这里**不能**看 document.hidden。实测：release 包用 open 启动、窗口
-    // 明明在屏幕上（CGWindow onscreen=1），peer 窗口的 document.hidden
-    // 却是 true、visibilityState 永远是 'hidden' —— 透明 + 置顶 + 无边框的
-    // WKWebView 被系统判成不可见。信了它，定时器一次都不会排，补妆就卡死。
-    // 真正的功耗门是「有没有动作在演」：空闲时不排定时器，CPU 为 0。
-    if ((!peerMode && isHidden()) || entranceStartedAt !== null || exitStartedAt !== null) return;
+    // 对方窗口只推进收到的动作，空闲时不主动挑选动作或排定时器。
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null) return;
 
     if (activeVectorRuntime) {
       // While a timeline is playing drawFrame evaluates new deadlines itself.
@@ -1183,7 +1189,9 @@ async function startBearScene(
       // 实验只由本人结束，远端也不按本地无操作时间转入睡眠。
       const entering = experimentEnterMs - (now - activeIdle.startedAt);
       if (entering > 0) scheduleMotion();
-      armIdleTimer(now, entering > 0 ? entering : reducedMotion.matches ? 1000 : lowPowerMode ? 250 : 50);
+      // 离开时可能持续播放数小时，常规刷新上限 20 帧，省电时跟随待机帧率。
+      const wait = reducedMotion.matches ? 1000 : Math.max(50, interval);
+      armIdleTimer(now, entering > 0 ? entering : wait);
       return;
     }
     const deepSleepRemaining = activeIdle.kind !== 'sleep' && activeIdle.mode !== 'manual'
@@ -1209,7 +1217,6 @@ async function startBearScene(
   function syncMusicMonitor(): void {
     if (peerMode) {
       // 对方窗口不监控本机媒体：monitoring 只表示「对端正戴着耳机、允许摇摆」。
-      // 和对方窗口的待机调度一样不看 document.hidden（release 下它可能永远是 true）。
       const next = musicAvailable && headphones.phase === 'wearing'
         && !activeVectorRuntime && !pendingExit && exitStartedAt === null;
       if (monitoring === next) return;
@@ -1455,12 +1462,14 @@ async function startBearScene(
     let fishing = fishingMotionAt(now);
     let deskIdle = currentDeskIdleAt(now);
     // 退场结束后先执行最后一次点播，避免在两个动作之间戴回耳机。
-    if (queuedInteraction && isShortIdle(queuedInteraction) && !activeIdle && !idleExit) {
+    if (queuedInteraction && !activeIdle && !idleExit
+      && (isShortIdle(queuedInteraction) || isMenuIdle(queuedInteraction))) {
       const kind = queuedInteraction;
       queuedInteraction = null;
       lastActivityAt = now;
       if (requestStartIdle(kind, now, true)) {
         scheduleIdleTick(now);
+        fishing = fishingMotionAt(now);
         deskIdle = currentDeskIdleAt(now);
       }
     }
@@ -1666,7 +1675,7 @@ async function startBearScene(
 
   function isHeadphonePutOnBlocked(replaceIdle = false): boolean {
     return (
-      (!peerMode && isHidden())
+      isHidden()
       || exitStartedAt !== null
       || pendingExit
       || entranceStartedAt !== null
@@ -1775,7 +1784,7 @@ async function startBearScene(
       return;
     }
     // Character switches and rest reminders use the latest state in drawFrame.
-    if (readyAction?.kind !== 'idle' || (!peerMode && isHidden()) || exitStartedAt !== null || pendingExit
+    if (readyAction?.kind !== 'idle' || isHidden() || exitStartedAt !== null || pendingExit
       || characterSwitch || selectedCharacter !== character || restReminder) return;
     // 对方窗口：远端动作排队等摘完耳机时，pending 里带着原帧的时长/进度。
     if (readyAction.manual) {
@@ -1798,8 +1807,7 @@ async function startBearScene(
     window.clearTimeout(idleTimer);
     idleTimer = undefined;
     idleTimerAt = Infinity;
-    // 对方窗口同样不看 document.hidden，理由见 scheduleIdleTick 里的实测说明。
-    if ((!peerMode && isHidden()) || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
+    if (isHidden() || entranceStartedAt !== null || exitStartedAt !== null || pendingExit) return;
 
     const now = performance.now();
     if (activeVectorRuntime) {
@@ -1929,7 +1937,7 @@ async function startBearScene(
       || vectorPointerGesture || vectorHandoff || queuedVectorMember) return;
     const binding = actionRegistry.findMenuAction(kind);
     // Manual AI reactions share the menu queue and sync path, independent of AI reminders.
-    if (!binding && (activeVectorRuntime || !isAiAction(kind) || !aiAnimations[kind])) return;
+    if (!binding && (activeVectorRuntime || (!isMenuIdle(kind) && !(isAiAction(kind) && aiAnimations[kind])))) return;
     if (interactionMode() === 'locked') {
       if (activeVectorRuntime || selectedCharacter === character) queuedInteraction = kind;
       return;
@@ -1943,7 +1951,9 @@ async function startBearScene(
       startVectorAction(binding?.action, now, 'menu');
       return;
     }
-    if (!isShortIdle(kind)) return;
+    if (!isShortIdle(kind) && !isMenuIdle(kind)) return;
+    if (activeIdle?.kind === 'sleep' && activeIdle.mode !== 'manual') sendIdle(null);
+    queuedInteraction = null;
     stopHeadRub();
     stopCheekPinch(true);
     clearInput(true, true);
@@ -1964,7 +1974,7 @@ async function startBearScene(
     const pending = headphones.pending;
     const kind = pending?.kind === 'idle' && pending.manual ? pending.idleKind
       : activeIdle?.mode === 'manual' ? activeIdle.kind : null;
-    return kind === 'cellExperiment' || kind === 'sleep' ? kind : null;
+    return isAway(kind) ? kind : null;
   }
 
   function finishAway(): boolean {
@@ -1983,27 +1993,7 @@ async function startBearScene(
   /** 菜单长动作共用入场、摘耳机和联机同步。 */
   function triggerMenuInteraction(requested: string): void {
     if (requested === awayKind() && finishAway()) return;
-    if (requested === 'fishing' || requested === 'phone' || requested === 'sleep' || requested === 'cellExperiment') {
-      if (exitStartedAt !== null || pendingExit || isHidden() || characterSwitch) return;
-      const now = performance.now();
-      endEntrance(now);
-      if (activeIdle?.kind === 'sleep' && activeIdle.mode !== 'manual') sendIdle(null);
-      queuedInteraction = null;
-      finishRestReminder(now);
-      stopHeadRub();
-      stopCheekPinch(true);
-      clearInput(true, true);
-      // 仅不兼容的动作排队等摘耳机，其余动作可直接开始。
-      if (!actionRequiresHeadphonesOff(requested)) headphones.cancelPendingIdle(now);
-      activeIdle = null;
-      idleExit = null;
-      lastActivityAt = now;
-      if (requestStartIdle(requested, now, true)) scheduleIdleTick(now);
-      render();
-      scheduleMotion();
-      return;
-    }
-    if (isShortIdle(requested) && actionRegistry.findMenuAction(requested)) {
+    if (isMenuIdle(requested) || (isShortIdle(requested) && actionRegistry.findMenuAction(requested))) {
       triggerInteraction(requested);
       return;
     }
@@ -2375,7 +2365,10 @@ async function startBearScene(
   function cancelMotion(): void {
     window.clearTimeout(heldFrameTimer);
     heldFrameTimer = undefined;
-    if (frameId !== null) cancelAnimationFrame(frameId);
+    if (frameId !== null) {
+      if (frameByTimer) window.clearTimeout(frameId);
+      else cancelAnimationFrame(frameId);
+    }
     frameId = null;
     previousTime = 0;
   }
@@ -2398,7 +2391,11 @@ async function startBearScene(
     if (heldFrameTimer !== undefined) cancelMotion();
     if (frameId === null) {
       if (previousTime === 0) cadence.reset();
-      frameId = requestAnimationFrame(animate);
+      // WebKit 暂停隐页的 rAF。只在对方窗口有动画要画时用定时器接力。
+      frameByTimer = peerMode && document.hidden;
+      frameId = frameByTimer
+        ? window.setTimeout(() => animate(performance.now()), lowPowerMode ? 34 : 17)
+        : requestAnimationFrame(animate);
     }
   }
 
@@ -2515,7 +2512,7 @@ async function startBearScene(
   if (!peerMode) {
   window.addEventListener('keydown', (event) => {
     if (!inputEnabled || exitStartedAt !== null || pendingExit) return;
-    if (!event.repeat && finishAway()) return;
+    if (!event.repeat && !petMenuOpen && finishAway()) return;
     recordActivity();
     if (isInteractionBlocked()) return;
     if (event.target instanceof Element && header.contains(event.target)
@@ -2883,8 +2880,8 @@ async function startBearScene(
 
   if (!peerMode) {
   canvas.addEventListener('pointerdown', (event) => {
-    if (finishAway()) return;
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null || pendingExit) return;
+    if (finishAway()) return;
     if (!inputEnabled || isInteractionBlocked()) {
       if (event.isPrimary) startPetDragging();
       return;
@@ -3202,6 +3199,7 @@ async function startBearScene(
         syncVisibility();
       });
     }
+    void petWindow.listen('pet-menu-closed', () => { petMenuOpen = false; });
     void petWindow.listen<PetAction>('pet-input', ({ payload }) => {
       if (payload.kind === 'reset') {
         nativeMouse = false;
@@ -3211,8 +3209,9 @@ async function startBearScene(
         return;
       }
       if (!inputEnabled || isHidden() || exitStartedAt !== null || pendingExit) return;
-      if ((payload.kind === 'key' || payload.kind === 'backgroundKey' || payload.kind === 'mouseButton')
-        && payload.down && finishAway()) return;
+      // 右键用于打开菜单，菜单里的点击和按键交给菜单处理，不能先退出再重新点播。
+      if (!petMenuOpen && (payload.kind === 'key' || payload.kind === 'backgroundKey'
+        || (payload.kind === 'mouseButton' && payload.button === 'left')) && payload.down && finishAway()) return;
       recordActivity();
       if (isInteractionBlocked()) return;
       if (payload.kind === 'mouse') {
@@ -3556,7 +3555,7 @@ async function startBearScene(
   }
 
   function setPeerIdle(kind: string, on: boolean, ms?: number | null, elapsed?: number | null): void {
-    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep' && kind !== 'cellExperiment') {
+    if (!isMenuIdle(kind)) {
       if (!isShortIdle(kind) || (!isAiAction(kind) && !actionRegistry.findMenuAction(kind))) return;
     }
     const now = performance.now();
@@ -3564,7 +3563,7 @@ async function startBearScene(
       // Rust 的 anim 帧把缺省的 ms/elapsed 序列化成 null（不是 undefined）；先归一化，
       // 免得 null 被当成「有 ms」而在排队结束后算出 until = now 立刻收尾。
       const remainingMs = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? ms : undefined;
-      const manualNow = kind === 'cellExperiment' || kind === 'sleep' || remainingMs !== undefined;
+      const manualNow = isAway(kind) || remainingMs !== undefined;
       const already = typeof elapsed === 'number' && Number.isFinite(elapsed) && elapsed > 0 ? elapsed : 0;
       const needsOff = actionRequiresHeadphonesOff(kind);
       // 和主窗 triggerInteraction / triggerMenuInteraction 一致：远端动作到来就收掉出场，
@@ -3712,6 +3711,8 @@ async function startBearScene(
   function playTouchFromMenu(kind: 'rub' | 'pinch' | 'headStack'): void {
     if (exitStartedAt !== null) return;
     if (kind === 'headStack') {
+      // 对方离开时主窗会拒绝这次点播，本地也要保留同一段离开动画。
+      if (awayKind()) return;
       // 右键对方窗口点的叠叠乐：和收到远端 anim 一样走 setPeerIdle —— 对对方角色触发，
       // 耳机被拍落、不可打断、退场与主窗一致；对端主窗由定向帧自己演，再广播回来对齐。
       setPeerIdle('headStack', true, builtinShortIdleActions.headStack.durationMs);
@@ -3829,7 +3830,8 @@ async function startBearScene(
       syncVectorAction();
       vectorIdle = undefined;
       vectorHandoff = null;
-      if (headphones.isTransitioning()) {
+      // 切换桌面时保留正在等摘耳机的离开动作，恢复可见后由 advanceHeadphones 接手。
+      if (headphones.isTransitioning() && !awayKind()) {
         headphones.finishTransition();
         updateSceneLabel();
       }
@@ -3870,6 +3872,13 @@ async function startBearScene(
     }
   }
   document.addEventListener('visibilitychange', () => {
+    if (peerMode) {
+      if (frameId !== null) {
+        cancelMotion();
+        scheduleMotion();
+      }
+      return;
+    }
     const alreadyShown = nativeReveal && !document.hidden;
     nativeReveal = false;
     if (!alreadyShown) syncVisibility();

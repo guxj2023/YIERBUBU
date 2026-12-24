@@ -205,14 +205,26 @@ function installPeerMock(restore = false) {
       wearing();
     }
 
-    window.__peer.onAnim({ id: 'remote1', kind: 'cellExperiment', on: true, ms: null, elapsed: 900000 });
-    tick(6000);
-    window.__peer.onOp({ op: '移动鼠标 +12,+3' });
-    tick(2000);
-    check(label().includes('正在做实验'), 'Late join lost experiment: ' + label());
-    window.__peer.onAnim({ id: 'remote1', kind: 'cellExperiment', on: false });
-    tick(6500);
-    wearing();
+    // A displayed transparent peer can be reported hidden, with rAF suspended.
+    const raf = window.requestAnimationFrame;
+    window.requestAnimationFrame = () => { throw new Error('Hidden peer relied on rAF'); };
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    for (const [kind, text] of [['cellExperiment', '正在做实验'], ['sleep', '打瞌睡']]) {
+      window.__peer.onAnim({ id: 'remote1', kind, on: true, ms: null, elapsed: 900000 });
+      tick(6000);
+      window.__peer.onOp({ op: '移动鼠标 +12,+3' });
+      window.__peer.playTouchFromMenu('headStack');
+      h.matrices.length = 0;
+      tick(2000);
+      check(label().includes(text) && h.matrices.length > 0, 'Lost peer animation: ' + label());
+      window.__peer.onAnim({ id: 'remote1', kind, on: false });
+      tick(6500);
+      wearing();
+    }
+    delete document.hidden;
+    window.requestAnimationFrame = raf;
+    document.dispatchEvent(new Event('visibilitychange'));
 
     // Switching model while wearing: take off the old pair, then put on EarPods.
     state({ headphones: { on: true, color: '', model: 'earPods' }, music: false });
