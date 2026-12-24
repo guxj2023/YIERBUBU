@@ -90,6 +90,22 @@ pub struct Hub {
     my_music: Mutex<Option<bool>>,
 }
 
+pub(crate) fn publish_actions(app: &AppHandle) {
+    let Some(hub) = app.try_state::<Hub>() else {
+        return;
+    };
+    let session = hub.session();
+    if !session.joined() {
+        return;
+    }
+    if let (Some(tx), Some(frame)) = (
+        session.sender(),
+        app.state::<crate::action_catalog::ActionCatalog>().relay_frame(),
+    ) {
+        let _ = tx.send(frame);
+    }
+}
+
 impl Hub {
     fn new(path: PathBuf, config: Companion, fallback: impl FnOnce() -> String) -> Self {
         let initial = Session::new(config.clone(), config.auto_join, fallback);

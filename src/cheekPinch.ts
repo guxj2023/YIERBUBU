@@ -700,19 +700,18 @@ export function drawCheekPinchFrame(
   const hpMidY = (hpL.y + hpR.y) * 0.5;
   const hpAng = Math.atan2(hpR.y - hpL.y, hpR.x - hpL.x) - Math.atan2(-1, 106);
   const hpScale = clamp(Math.hypot(hpR.x - hpL.x, hpR.y - hpL.y) / 106, 0.94, 1.07);
-  const drawPinchHp = (fn: () => void) => {
-    ctx.save();
-    ctx.translate(hpMidX, hpMidY);
-    ctx.rotate(hpAng);
-    ctx.scale(hpScale, hpScale);
-    ctx.translate(-120, -40.5);
-    fn();
-    ctx.restore();
-  };
-
   const resolvedHpColor = headphones === EARPODS_MODEL_ID ? null : headphones;
   const farCupBehind = smoothStep(easeAmount / 0.25);
-  if (resolvedHpColor) drawPinchHp(() => drawHeadphoneBand(ctx, resolvedHpColor, 0, 0, hitArea.transform, farCupBehind));
+  // 捏脸命中区域保持固定，帽子和头戴耳机共用随双耳移动的画布坐标。
+  ctx.save();
+  ctx.translate(hpMidX, hpMidY);
+  ctx.rotate(hpAng);
+  ctx.scale(hpScale, hpScale);
+  ctx.translate(-120, -40.5);
+  const accessoryTransform = ctx.getTransform();
+  hitArea.hatSpace = { transform: accessoryTransform };
+  if (resolvedHpColor) drawHeadphoneBand(ctx, resolvedHpColor, 0, 0, hitArea.transform, farCupBehind);
+  ctx.restore();
   if (isBubu) {
     drawBubuLeftEar(ctx, leftEarPt.x, leftEarPt.y, leftEarTilt, leftEarScale);
   } else {
@@ -818,7 +817,12 @@ export function drawCheekPinchFrame(
 
   drawPinchMouth(ctx, character, warp, easeAmount, headRot, mouthPos);
 
-  if (resolvedHpColor) drawPinchHp(() => drawHeadphoneCups(ctx, resolvedHpColor, 0, true, 0, farCupBehind));
+  if (resolvedHpColor) {
+    ctx.save();
+    ctx.setTransform(accessoryTransform);
+    drawHeadphoneCups(ctx, resolvedHpColor, 0, true, 0, farCupBehind);
+    ctx.restore();
+  }
   if (headphones === EARPODS_MODEL_ID) {
     ctx.restore();
     drawWornEarPods(ctx, bodyMatrix, headLocalMatrix, { leftEar: leftEarPt, rightEar: rightEarPt }, 0, lEyeWorld.x);

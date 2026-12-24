@@ -154,8 +154,7 @@ export interface HitRegion {
   readonly id: string;
   readonly path: Path2D;
   readonly transform: DOMMatrix;
-  /** 帽子锚点覆盖（见 HeadHitArea.hatSpace）；缺省时帽子复用 path/transform。 */
-  readonly hatSpace?: { readonly path: Path2D; readonly transform: DOMMatrix };
+  readonly hatSpace?: import('../hat').HatSpace;
 }
 
 export type DeviceThemePreset = 'warm' | 'cool';

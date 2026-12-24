@@ -54,9 +54,8 @@ export function drawThinking(ctx: Ctx, character: Character, ms: number, worn: W
   const nod = p === 1 ? 0 : -2.6 * Math.sin(Math.PI * p) ** 2;
   const placement = nod ? toBear.translate(0, nod) : toBear;
   const scene = nod ? bearToScene.multiply(placement) : toScene;
-  const head = worn ? placement.multiply(frame.earShift) : null;
-  drawWithHeadphones(ctx, character, worn, head, scene, frame.draw);
-  return { path: frame.body, transform: scene };
+  const head = placement.multiply(frame.earShift);
+  return drawWithHeadphones(ctx, character, worn, { scaled: head, rigid: head }, scene, frame.body, frame.draw);
 }
 
 const tracks = new Map<Character, ThinkingFrame[]>();

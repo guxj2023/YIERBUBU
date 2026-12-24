@@ -24,7 +24,7 @@ import { createVectorPackRuntime, type VectorPackRuntime } from './characters/ve
 import { fishingFrameMs } from './fishing';
 import { fishingEnterMs, fishingHandoff } from './fishingChairMotion';
 import { mix, smoothStep } from './drawUtils';
-import { drawHat, hatEdgeY, hatMatrix, isHat, type HatId } from './hat';
+import { drawHat, isHat, type HatId } from './hat';
 import { createPeerBridge } from './companion/peerBridge';
 import { readPeerHeadphones, type PeerHeadphones } from './companion/peerHeadphones';
 import { sendAnim, sendIdle, sendTouch, onPeerTouch, type AnimPayload } from './companion/touchRelay';
@@ -541,6 +541,13 @@ async function startBearScene(
 
   if (tauri) {
     const { core } = tauri;
+    if (!peerMode) {
+      const actions = Object.entries({ ...builtinShortIdleActions, ...aiAnimations }).flatMap(([kind, action]) => {
+        if (!action || !isShortIdle(kind)) return [];
+        return [{ kind, label: idleDescription(kind).replace(/^正在/, ''), ms: action.durationMs, ai: isAiAction(kind) }];
+      });
+      void core.invoke('register_pet_actions', { actions }).catch(console.warn);
+    }
     try {
       // Subscribe before fetching the initial state so a change during startup isn't lost.
       let powerEvent = false;
@@ -1313,50 +1320,18 @@ async function startBearScene(
     ctx.clearRect(0, -sceneTop, scene.width, scene.height + sceneTop);
   }
 
-  /** 帽子在画面里露出多少（0~1）。用来判断这一帧要不要画。 */
-  function visibleHatRatio(anchor: DOMMatrix, which: HatId): number {
-    const top = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'top'))).y;
-    const bottom = anchor.transformPoint(new DOMPoint(120, hatEdgeY(which, 'bottom'))).y;
-    const height = bottom - top;
-    if (height <= 0 || !Number.isFinite(height)) return 1;
-    const visible = Math.min(bottom, canvas.height) - Math.max(top, 0);
-    return Math.max(0, visible) / height;
-  }
-
-  /** 当前帧头部区域对应的帽子变换（头部局部 → 画布像素）。 */
-  let hatAnchor: DOMMatrix | null = null;
-  /** 帽子的连续 yaw：-1 朝左 3/4、0 正面、+1 朝右 3/4。 */
-  let hatYaw = -1;
-
-  function captureHatAnchor(): void {
-    if (hat === 'none' || activeVectorRuntime) return;
-    const head = hitRegions.find((region) => region.id === 'head');
-    if (!head) return;
-    const space = head.hatSpace ?? head;
-    hatAnchor = hatMatrix(space.transform, space.path);
-  }
-
   function drawFrame(): void {
-    hatAnchor = null;
-    hatYaw = -1;
-    try {
-      drawFrameBody();
-    } finally {
-      const anchor = hatAnchor as DOMMatrix | null;
-      const shown = anchor ? visibleHatRatio(anchor, hat) : 0;
-      if (anchor && hat !== 'none' && shown >= 0.5) {
-        ctx.save();
-        // hatAnchor 已经是「头部局部 → 画布像素」的完整矩阵，必须从单位矩阵起步。
-        ctx.setTransform(1, 0, 0, 1, 0, 0);
-        drawHat(ctx, anchor, hat, hatYaw);
-        ctx.restore();
-      }
+    const yaw = drawFrameBody();
+    if (hat !== 'none' && !activeVectorRuntime) {
+      const head = hitRegions.find(region => region.id === 'head');
+      if (head) drawHat(ctx, hat, yaw, head.hatSpace ?? head);
     }
     // 时间线动作在这一帧里自然播完时，在这里补发 off（主窗才会发帧）。
     syncVectorAction();
   }
 
-  function drawFrameBody(): void {
+  // 只有转头和正面摸鱼需要覆盖帽子的默认朝向。
+  function drawFrameBody(): number | undefined {
     const now = performance.now();
     holdUntil = 0;
     if (frameBuffer) ctx.reset?.();
@@ -1507,8 +1482,6 @@ async function startBearScene(
     if (headphones.isTransitioning()) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame());
-      // 戴/摘耳机过渡帧也是真实的头部命中区，帽子继续跟着头走，避免过渡期间帽子消失。
-      captureHatAnchor();
       return;
     }
     const amount = isFishingVisible(fishing) ? fishing.amount : 0;
@@ -1530,13 +1503,11 @@ async function startBearScene(
     if (cheekPinch.amount > 0) {
       fishingFrameVisible = false;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, cheekPinch }));
-      captureHatAnchor();
       return;
     }
     fishingFrameVisible = amount >= fishingHandoff;
     if (deskIdle?.kind === 'makeup') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle }));
-      captureHatAnchor();
       return;
     }
     if (deskIdle?.kind === 'cheekRub') {
@@ -1547,7 +1518,6 @@ async function startBearScene(
       const offset = reminder?.phase === 'rubbing' ? restReminderSceneOffset
         : exit ? restReminderSceneOffset * (1 - smoothStep(exit.elapsed / exit.duration)) : 0;
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, sceneOffsetY: offset }));
-      captureHatAnchor();
       if (reminder?.phase === 'rubbing' && activeIdle) {
         drawRestReminderTitle(ctx, now - activeIdle.startedAt, reducedMotion.matches);
         if (reminder.respondBy !== null) {
@@ -1562,7 +1532,6 @@ async function startBearScene(
     if (deskIdle?.kind === 'stretch') {
       hitRegions = runtimeHost.draw(ctx, buildFrame({ facing, sweat: sweatMotion, deskIdle }));
       if (!deskIdle.pose.artwork) drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
-      captureHatAnchor();
       return;
     }
     if (!fishing || amount === 0) {
@@ -1575,31 +1544,15 @@ async function startBearScene(
         mouseSwing, sweatMotion?.opacity ?? 0) : undefined;
       wantsMusicFrame = canSway && (music.active || pose !== undefined);
       hitRegions = runtimeHost.draw(ctx, buildFrame({ sweat: sweatMotion, deskIdle, cleanFrame: true, music: pose }));
-      drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
-      captureHatAnchor();
-      // 打字转头是连续的：turn 0 = 朝左 3/4，0.5 = 正面，1 = 朝右 3/4。
-      const faceTurn = deskIdle || headRub.amount > 0
-        ? 0
-        : Math.max(0, Math.min(1, typingGaze.x / 20));
-      hatYaw = 2 * faceTurn - 1;
-      return;
-    }
-
-    hitRegions = runtimeHost.draw(ctx, buildFrame({
-      sweat: sweatMotion,
-      fishing: { amount, elapsedMs: fishing.elapsedMs, exiting: idleExit?.kind === 'fishing' },
-    }));
-    captureHatAnchor();
-    if (!fishingFrameVisible) {
-      drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
-      const faceTurn = headRub.amount > 0 ? 0 : Math.max(0, Math.min(1, typingGaze.x / 20));
-      hatYaw = 2 * faceTurn - 1;
     } else {
-      // 摸鱼原画是正脸朝观众（只把脑袋顺时针歪了约 7°），帽子必须用正面 yaw=0，
-      // 否则 3/4 朝左的帽檐会和正脸打架：前旒偏左、右侧露出后旒，看着像帽子扭向一边。
-      // 歪头角度由 fishingHatSpace 的旋转负责，这里只管朝向。
-      hatYaw = 0;
+      hitRegions = runtimeHost.draw(ctx, buildFrame({
+        sweat: sweatMotion,
+        fishing: { amount, elapsedMs: fishing.elapsedMs, exiting: idleExit?.kind === 'fishing' },
+      }));
+      if (fishingFrameVisible) return 0;
     }
+    drawMouseClickEffects(ctx, mouseClickEffects, pinkMouse, now, scene.width);
+    if (!deskIdle && !headRub.amount) return Math.max(-1, Math.min(1, typingGaze.x / 10 - 1));
   }
 
   function syncCharacter(): Character {
@@ -1967,7 +1920,8 @@ async function startBearScene(
     if (exitStartedAt !== null || pendingExit || isHidden() || characterSwitch
       || vectorPointerGesture || vectorHandoff || queuedVectorMember) return;
     const binding = actionRegistry.findMenuAction(kind);
-    if (!binding) return;
+    // Manual AI reactions share the menu queue and sync path, independent of AI reminders.
+    if (!binding && (activeVectorRuntime || !isAiAction(kind) || !aiAnimations[kind])) return;
     if (interactionMode() === 'locked') {
       if (activeVectorRuntime || selectedCharacter === character) queuedInteraction = kind;
       return;
@@ -1978,7 +1932,7 @@ async function startBearScene(
     lastActivityAt = now;
     if (activeVectorRuntime) {
       vectorIdle = undefined;
-      startVectorAction(binding.action, now, 'menu');
+      startVectorAction(binding?.action, now, 'menu');
       return;
     }
     if (!isShortIdle(kind)) return;
@@ -3566,9 +3520,10 @@ async function startBearScene(
     scheduleMotion();
   }
 
-  function setPeerIdle(kind: IdleKind, on: boolean, ms?: number | null, elapsed?: number | null): void {
-    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep' && !isShortIdle(kind)) return;
-    if (isShortIdle(kind) && !actionRegistry.findMenuAction(kind)) return;
+  function setPeerIdle(kind: string, on: boolean, ms?: number | null, elapsed?: number | null): void {
+    if (kind !== 'fishing' && kind !== 'phone' && kind !== 'sleep') {
+      if (!isShortIdle(kind) || (!isAiAction(kind) && !actionRegistry.findMenuAction(kind))) return;
+    }
     const now = performance.now();
     if (on) {
       // Rust 的 anim 帧把缺省的 ms/elapsed 序列化成 null（不是 undefined）；先归一化，
@@ -3685,9 +3640,7 @@ async function startBearScene(
       setPeerVectorAction(kind, on, payload.ms, payload.elapsed);
       return;
     }
-    if (kind === 'fishing' || kind === 'phone' || kind === 'sleep' || isShortIdle(kind)) {
-      setPeerIdle(kind as IdleKind, on, payload.ms, payload.elapsed);
-    }
+    setPeerIdle(kind, on, payload.ms, payload.elapsed);
   }
 
   function applyPeerIdleState(elapsedMs: number | null): void {

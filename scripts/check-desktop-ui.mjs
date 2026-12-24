@@ -175,6 +175,7 @@ function installPetMock(pack, mac = false) {
   const confirmations = [];
   const monitors = [];
   const animCalls = [];
+  let actionCatalog = [];
   let companionIdle;
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
@@ -184,6 +185,7 @@ function installPetMock(pack, mac = false) {
         codex: { active: 0, pending: 0 }, claude: { active: 0, pending: 0 }, notice: null,
       };
       if (command === 'set_music_monitor') monitors.push(args);
+      if (command === 'register_pet_actions') actionCatalog = args.actions;
       if (command === 'send_companion_anim') animCalls.push(args);
       if (command === 'set_companion_idle') companionIdle = args.elapsedMs;
       if (command === 'get_pet_settings') {
@@ -324,6 +326,85 @@ function installPetMock(pack, mac = false) {
       check(label().includes('喝热茶') && !requests.length, 'Approval interrupted a manual action');
       tick(6000);
       wearing('一二');
+
+      // Capture the crown's central jewel in canvas pixels, including the scene's top inset.
+      const checkHats = member => {
+        const previousFill = ctx.fill;
+        const samples = [];
+        ctx.fill = function (...args) {
+          if (this.fillStyle === '#e0524a') samples.push(this.getTransform());
+          return previousFill.apply(this, args);
+        };
+        const inspect = (kind, ms) => {
+          samples.length = 0;
+          tick(ms);
+          const matrix = samples.at(-1);
+          check(matrix, member + ' lost the crown during ' + kind);
+          const { x, y } = matrix.transformPoint({ x: 120, y: 43 });
+          check(x > 160 && x < 440 && y > 10 && y < 400,
+            kind + ' misplaced the crown at ' + x + ',' + y);
+          return matrix;
+        };
+        try {
+          const crownFill = ctx.fill;
+          // 比较帽身坐标里的绒球位置，排除敲键时整个角色的平移和歪头。
+          let cone, pom;
+          ctx.fill = function (...args) {
+            if (this.fillStyle === '#df5143') cone = this.getTransform();
+            if (this.fillStyle === '#fff6e5') pom = this.getTransform();
+            return previousFill.apply(this, args);
+          };
+          emit('pet-preferences', { ...prefs, hat: 'santa' });
+          tick(1000);
+          let lastX = 120;
+          for (const code of ['KeyA', 'KeyG', 'KeyL', 'Enter', 'ArrowRight']) {
+            cone = pom = undefined;
+            emit('pet-input', { kind: 'backgroundKey', code, down: true });
+            tick(600);
+            check(cone && pom, member + ' lost the Santa hat on ' + code);
+            const x = cone.inverse().multiply(pom).e;
+            check(x > lastX, member + ' Santa pom reversed on ' + code);
+            lastX = x;
+            emit('pet-input', { kind: 'backgroundKey', code, down: false });
+            tick(500);
+          }
+          ctx.fill = crownFill;
+
+          const positions = new Map();
+          for (const enabled of [false, true]) {
+            emit('pet-preferences', { ...prefs, hat: 'crown', accessories: { 'builtin:airpodsMax': { enabled } } });
+            tick(4000);
+            const pinch = (x, y, on = true) => emit('peer-touch', { target: 'peer', kind: 'pinch', x, y, on });
+            pinch(-120, -80);
+            const pull = inspect('pinch left', 300);
+            pinch(90, 60);
+            const push = inspect('pinch right', 300);
+            check(Math.abs(pull.b - push.b) > 0.1, member + ' crown did not tilt with cheek pinch');
+            pinch(0, 0, false);
+            const rest = inspect('pinch release', 900);
+            check(Math.abs(rest.b) < 0.01, member + ' crown stayed tilted after release');
+            for (const kind of ['aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy']) {
+              emit('pet-interact', { actionId: kind, version });
+              const matrix = inspect(kind, 580);
+              if (kind === 'aiCrazy') check(Math.abs(matrix.b) > 0.05, 'Crown ignored the ear angle');
+              if (enabled) {
+                const prior = positions.get(kind);
+                check(['a', 'b', 'c', 'd', 'e', 'f'].every(key => Math.abs(matrix[key] - prior[key]) < 0.01),
+                  'Headphones displaced the crown during ' + kind);
+              } else positions.set(kind, matrix);
+              tick(4800);
+            }
+            emit('pet-interact', 'headStack');
+            inspect('peek', 580);
+            inspect('landing', 1080);
+            tick(8500);
+          }
+        } finally {
+          ctx.fill = previousFill;
+          emit('pet-preferences', prefs);
+        }
+      };
+      checkHats('一二');
 
       const aiReactions = member => {
         const before = canvas.toDataURL();
@@ -1067,6 +1148,16 @@ function installPetMock(pack, mac = false) {
       tick(2000);
       wearing('一二');
 
+      for (const kind of ['aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy']) {
+        const item = actionCatalog.find(action => action.kind === kind);
+        check(item?.ai && item.label && item.ms > 0, 'Missing registered AI action: ' + kind);
+        emit('pet-interact', { actionId: kind, version });
+        tick(420);
+        check(label().includes(item.label), 'Manual animation did not play: ' + kind + ' ' + label());
+        check(animCalls.at(-1)?.kind === kind && animCalls.at(-1).on, 'Missing manual peer sync: ' + kind);
+        tick(4800);
+        wearing('一二');
+      }
       // 对方右键菜单触发的动作（peer-action）：主窗按本机触发演，并广播 anim 给对方。
       animCalls.length = 0;
       emit('peer-action', { kind: 'headStack', ms: null });
@@ -1156,6 +1247,7 @@ function installPetMock(pack, mac = false) {
       tick(9000);
       wearing('布布');
 
+      checkHats('布布');
       aiReactions('布布');
       requestAction('boba');
       check(label().includes('布布') && label().includes('奶茶'), 'Stale member used after handoff');
@@ -1747,6 +1839,7 @@ async function runTests(port, baseUrl) {
         theme: 'warm',
         switchLabel: '叫布布来顶班',
         selectionVersion: 1,
+        aiActions: [{ id: 'aiThink', label: '托腮思考' }, { id: 'aiType', label: '专注敲键' }],
         menuActions: [],
         hat: 'none',
         hatStyle: 'wizard',
@@ -1783,7 +1876,7 @@ async function runTests(port, baseUrl) {
           if (cmd === 'pet_menu_state') return window.__menuMock.state;
           if (cmd === 'fit_pet_menu') {
             window.__menuMock.fitCalls.push(args);
-            return false;
+            return window.__menuMock.state.expandLeft;
           }
           if (cmd === 'close_pet_menu') {
             window.__menuMock.closedActions.push(args);
@@ -1871,6 +1964,31 @@ async function runTests(port, baseUrl) {
         await new Promise((r) => setTimeout(r, 100));
       };
 
+      for (const left of [true, false]) {
+        window.__menuMock.state.expandLeft = left;
+        await resetMenu();
+        document.querySelector('#interact-trigger').click();
+        for (const category of ['eat', 'drink', 'do', 'ai']) {
+          document.querySelector('[data-category=' + category + ']').click();
+          await new Promise(r => setTimeout(r, 140));
+          const parent = document.querySelector('#submenu-interact').getBoundingClientRect();
+          const child = document.querySelector('#submenu-' + category).getBoundingClientRect();
+          const gap = left ? parent.left - child.right : child.left - parent.right;
+          if (!child.width || Math.abs(gap - 4) > 1) {
+            throw new Error('Unexpected submenu gap: ' + category + ' left=' + left + ' gap=' + gap);
+          }
+        }
+      }
+      await resetMenu();
+
+      document.querySelector('#interact-trigger').click();
+      document.querySelector('[data-category=ai]').click();
+      const aiItem = document.querySelector('#submenu-ai button');
+      if (aiItem.textContent !== '托腮思考' || aiItem.closest('[hidden]')) throw new Error('Missing AI submenu');
+      aiItem.click();
+      const manual = window.__menuMock.closedActions.at(-1)?.action?.interactAction;
+      if (manual?.actionId !== 'aiThink' || manual.selectionVersion !== 1) throw new Error('Manual AI dispatch failed');
+      await resetMenu();
       const closedBeforeLive = window.__menuMock.closedActions.length;
       const applyVia = async (triggerSel, itemSel) => {
         document.querySelector(triggerSel).click();

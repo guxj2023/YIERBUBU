@@ -193,6 +193,18 @@ function installPeerMock(restore = false) {
     check(document.querySelector('#press-status').textContent.includes('松开 Caps'),
       'Peer waited for a Caps Lock release');
 
+    // A peer ignores local AI sessions but plays actual remote animation frames.
+    for (const [kind, text] of Object.entries({
+      aiThink: '托腮思考', aiType: '专注敲键', aiRaise: '举爪提醒',
+      aiCelebrate: '开心庆祝', aiCrazy: '懊恼抓狂',
+    })) {
+      window.__peer.onAnim({ kind, on: true });
+      tick(450);
+      check(label().includes(text), 'Missing peer animation ' + kind + ': ' + label());
+      tick(4600);
+      wearing();
+    }
+
     // Switching model while wearing: take off the old pair, then put on EarPods.
     state({ headphones: { on: true, color: '', model: 'earPods' }, music: false });
     await settle();

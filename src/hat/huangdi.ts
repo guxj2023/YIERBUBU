@@ -1,5 +1,5 @@
 import {
-  ink, HAT_CX, ptStr, HAT_CAMERA, planPoint, planRect, plateHalfWidth, Strand, beadRow, BeadRowStyle, drawBeadRow, cachedGeo,
+  ink, HAT_CX, planPlate, type Plate, HAT_CAMERA, planPoint, planRect, plateHalfWidth, Strand, beadRow, BeadRowStyle, drawBeadRow, cachedGeo,
   type HatDef,
 } from './geometry';
 
@@ -25,13 +25,13 @@ const redPalette = {
 
 /**
  * 坐标是「帽子局部」：x=118 正对脸的中线，y 向下。
- * 自上而下：小熊顶 → 綖板（红线平顶、无断面）→ 短冠武 → 前后垂旒。
+ * 自上而下：小熊顶 → 綖板（红色薄板）→ 短冠武 → 前后垂旒。
  *
  * 比例（raw，经 HAT_SCALE × extra × hatMatrix 落到熊坐标，×1.416）：
  *   小熊   6.5 .. 27.4   宽 24（≈ 板宽的 0.36），坐在板面靠后
  *   綖板   16 .. 35      平面 48.1×96.2 的长方形，投影后总宽 67、前后缘错位 ±10
  *   冠武   25.5 .. 42    宽 34、露出板下约 7.5，上端被板压住，下端深红收边
- *   旒     35 .. 50.6    前 5 串挂板前缘、后 8 串挂后缘，每串 1 颗金珠
+ *   旒     38 .. 53.5    前 5 串挂板前缘、后 8 串挂后缘，每串 1 颗金珠
  * 板宽 : 冠武宽 ≈ 1.97；整体宽 67（≈ 耳距的 0.90）。
  */
 /** 小熊顶饰：圆头 + 贴头小耳朵，纯黄剪影不画五官（照表情包），坐在板面靠后。 */
@@ -48,9 +48,9 @@ function huangdiTopperPath(tx: number, dy: number): Path2D {
     C ${tx + TOPPER_W * 0.62} ${bottom + 2.2} ${tx - TOPPER_W * 0.62} ${bottom + 2.2} ${tx - TOPPER_W} ${bottom}
     Z
   `);
-  for (const dx of [-8.4, 8.4]) {
+  for (const dx of [-9.1, 9.1]) {
     const ear = new Path2D();
-    ear.ellipse(tx + dx, top + 1.2, 3.0, 2.9, 0, 0, Math.PI * 2);
+    ear.ellipse(tx + dx, top + 1.2, 3.7, 3.6, 0, 0, Math.PI * 2);
     path.addPath(ear);
   }
   return path;
@@ -85,29 +85,30 @@ const HD_BEADS: BeadRowStyle = {
   lineWidth: 1.15, beadR: BEAD_R, beadColor: redPalette.bead, beadCount: 1, beadFirst: 0, beadGap: 0, highlight: true,
 };
 
-interface HuangdiGeo { board: Path2D; front: Strand[]; back: Strand[]; topper: Path2D }
+interface HuangdiGeo { board: Plate; front: Strand[]; back: Strand[]; topper: Path2D; topperX: number }
 
 function buildHuangdi(s: number): HuangdiGeo {
   const q = planRect(s, HAT_CX, PLATE_CY, HD_PLATE_W);
-  const board = new Path2D(`M ${ptStr(q.fl)} L ${ptStr(q.fr)} L ${ptStr(q.br)} L ${ptStr(q.bl)} Z`);
-  const front = beadRow(q.fl, q.fr, HD_FRONT_U, 1.4, HD_STRAND_LEN);
+  const thickness = 3.2;
+  const board = planPlate(q, thickness);
+  const front = beadRow(q.fl, q.fr, HD_FRONT_U, thickness, HD_STRAND_LEN);
   const back = beadRow(q.bl, q.br, HD_BACK_U, 1.4, HD_STRAND_LEN);
   // 顶饰坐在板面靠后 1/5 处（沿长轴，Z=-0.4·半宽）：位置整体由投影给，板转它跟着转。
   const [topperX, topperY] = planPoint(HAT_CAMERA, s, HAT_CX, PLATE_CY, 0, -0.4 * HD_PLATE_W);
   const seatY = PLATE_CY - 0.4 * HD_PLATE_W * HAT_CAMERA.rise;
-  return { board, front, back, topper: huangdiTopperPath(topperX, topperY - seatY) };
+  return { board, front, back, topperX, topper: huangdiTopperPath(topperX, topperY - seatY) };
 }
 
 export const huangdiHat: HatDef = {
-  bounds: { top: 6, bottom: 54 },
+  bounds: { top: 6, bottom: 56 },
   extraScale: { scale: 1.18, pivotY: 50 },
-  draw(ctx: CanvasRenderingContext2D, s: number): void {
+  draw(ctx: CanvasRenderingContext2D, s: number, drop: number): void {
     const geo = cachedGeo('huangdi', s, buildHuangdi);
     ctx.translate(0, -3);
     ctx.lineJoin = 'round';
     ctx.strokeStyle = ink;
     // 0. 后旒：挂在冠武后面，先画（被冠武、板盖住的部分自然藏起来）。
-    drawBeadRow(ctx, geo.back, HD_BEADS);
+    drawBeadRow(ctx, geo.back, HD_BEADS, drop);
 
     // 1. 冠武：红筒，下沿一道深红。
     ctx.lineWidth = 2.8;
@@ -120,14 +121,18 @@ export const huangdiHat: HatDef = {
     ctx.restore();
     ctx.stroke(socket);
 
-    // 2. 綖板：一块纯平的红色长方形板（俯视 2:1），只描轮廓、不画厚度。
+    // 2. 板侧与板面共用同一份偏航投影。
     ctx.lineWidth = 2.4;
+    ctx.fillStyle = redPalette.boardRim;
+    ctx.fill(geo.board.body);
+    ctx.stroke(geo.board.body);
     ctx.fillStyle = redPalette.board;
-    ctx.fill(geo.board);
-    ctx.stroke(geo.board);
+    ctx.fill(geo.board.top);
+    ctx.lineWidth = 1.9;
+    ctx.stroke(geo.board.top);
 
     // 3. 前旒：5 串，每串一颗金珠，挂在板前缘。
-    drawBeadRow(ctx, geo.front, HD_BEADS);
+    drawBeadRow(ctx, geo.front, HD_BEADS, drop);
 
     // 4. 小熊顶饰：坐在綖板后半，最后画（盖在板上）。表情包里它是纯黄剪影，不画五官。
     ctx.fillStyle = redPalette.crown;
@@ -135,5 +140,14 @@ export const huangdiHat: HatDef = {
     ctx.lineWidth = 2.8;
     ctx.stroke(geo.topper);
     ctx.fill(geo.topper);
+    ctx.save();
+    ctx.clip(geo.topper);
+    ctx.fillStyle = '#eba33d';
+    ctx.fillRect(geo.topperX - 14, 22, 28, 4);
+    ctx.fillStyle = '#fff0a0';
+    ctx.beginPath();
+    ctx.ellipse(geo.topperX - 5, 14, 2.8, 1.4, -0.48, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   },
 };

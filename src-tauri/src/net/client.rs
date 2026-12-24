@@ -30,11 +30,15 @@ pub(super) fn start(app: AppHandle, sessions: watch::Receiver<Arc<Session>>) {
         session::follow(
             sessions,
             |identity| {
-                initial_frames(
+                let mut frames = initial_frames(
                     identity,
                     state_frame(&app),
                     &app.package_info().version.to_string(),
-                )
+                );
+                if !identity.room.is_empty() {
+                    frames.extend(app.state::<crate::action_catalog::ActionCatalog>().relay_frame());
+                }
+                frames
             },
             || input_stats(&app),
             |session, text| handle_incoming(&app, session, text),
@@ -58,7 +62,7 @@ fn input_stats(app: &AppHandle) -> Vec<String> {
 }
 
 /// 握手和首帧状态共用一次采样，避免两次读取设置时得到不同的身份。
-pub(super) fn initial_frames(identity: &Companion, state: Value, version: &str) -> [String; 2] {
+pub(super) fn initial_frames(identity: &Companion, state: Value, version: &str) -> Vec<String> {
     let hello = json!({
         "t": "hello",
         "room": identity.room,
@@ -72,7 +76,7 @@ pub(super) fn initial_frames(identity: &Companion, state: Value, version: &str) 
         "version": version,
         "preferences": state["preferences"],
     });
-    [hello.to_string(), state.to_string()]
+    vec![hello.to_string(), state.to_string()]
 }
 
 /// 上报给房间的自身状态。握手和后续变更共用这一份形状。

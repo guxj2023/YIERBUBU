@@ -1,114 +1,88 @@
-import {
-  ink, Pt, PathCmd, ease01, yawPt, mirrorX, mixPt, mirrorCmds, cmdsPath, yawClosed, circlesPath, ballCluster, cachedGeo,
-  type HatDef,
-} from './geometry';
+import { ballCluster, cachedGeo, HAT_CAMERA, ink, pivot, planPoint, type HatDef } from './geometry';
 
-/* ───────── 圣诞帽 ───────── */
+// 不等大的绒边连成整片，两端收窄，中段顺着额头下弯。
+const trim = new Path2D(`
+  M 80 37
+  C 80 31 87 28 93 32
+  Q 100 30 106 35
+  Q 113 33 119 36
+  Q 129 33 134 35
+  Q 140 31 147 32
+  C 153 28 161 31 161 37
+  C 165 44 158 49 152 48
+  Q 145 53 138 51
+  Q 131 56 123 53
+  C 117 57 108 55 104 52
+  Q 95 54 90 49
+  C 81 50 75 44 80 37 Z
+`);
+const pom = ballCluster(0, 0, [6.8, 6.5], 7, 0.2, [5.6, 5.4], [4, 3.9]);
 
-/** 帽身：软锥从头顶左侧立起，向右后方倒伏；正面收成左右对称的软锥，朝右时向左倒伏。 */
-const SANTA_CONE_L: PathCmd[] = [
-  ['M', 86, 38.5],
-  ['C', 87.5, 22, 96.5, 8.5, 113, 5.8],
-  ['C', 125, 3.8, 139, 4.8, 149, 11],
-  ['C', 155, 15, 160, 19, 162, 24],
-  ['C', 157.5, 27.5, 151.5, 27.8, 147.5, 24.8],
-  ['C', 143, 21.5, 138, 19.8, 133, 19.8],
-  ['C', 142, 21.8, 150, 26, 153.5, 34],
-  ['C', 140, 39.5, 106, 42.5, 86, 38.5],
-  ['Z'],
-];
-/** 翻边：一圈蓬松的白绒（一串圆球拼出的云朵轮廓），前沿中段下坠。左→右 8 球，成对 0↔7、1↔6、2↔5、3↔4。 */
-const SANTA_TRIM_L: { p: Pt; r: number }[] = [
-  { p: [84, 40.5], r: 6.4 }, { p: [93, 43.2], r: 6.9 }, { p: [103.5, 45.2], r: 7.1 }, { p: [115, 46.2], r: 7.3 },
-  { p: [126.5, 45.6], r: 7.1 }, { p: [137, 43.6], r: 6.9 }, { p: [146.5, 40.6], r: 6.4 }, { p: [154.5, 37.2], r: 5.6 },
-];
-/** 帽尖内侧折下来的暗面（弯曲细条）。正面收成中心一小条并淡出。 */
-const SANTA_SHADE_L: PathCmd[] = [
-  ['M', 133, 19.8],
-  ['C', 142, 21.8, 150, 26, 153.5, 34],
-  ['C', 150.5, 30.2, 145.5, 26.4, 140, 23.9],
-  ['C', 137, 22.6, 134.6, 21.2, 133, 19.8],
-  ['Z'],
-];
-
-interface SantaGeo {
-  cone: Path2D;
-  trim: Path2D;
-  pom: Path2D;
-  shade: Path2D;
-  shadeAlpha: number;
-  highlightX: number;
-  highlightRot: number;
-}
-
-function buildSanta(s: number): SantaGeo {
-  const n = SANTA_TRIM_L.length;
-  const trim = circlesPath(SANTA_TRIM_L.map(({ p, r }, i) => {
-    const partner = SANTA_TRIM_L[n - 1 - i];
-    const [x, y] = mixPt(s, p, [mirrorX(partner.p[0]), partner.p[1]]);
-    const rr = r + (partner.r - r) * (s + 1) / 2;
-    return { x, y, rx: rr, ry: rr * 0.96 };
-  }));
-  // 绒球戴在帽尖上：朝左时在右侧（倒伏的帽尖），正面收到头顶中央，朝右时在左侧。
-  const [px, py] = yawPt(s, [165, 24], [120, 6.8]);
-  const pom = ballCluster(px, py, [5.6, 5.4], 7, 0.2, [4.8, 4.5], [3.2, 3.1]);
-  return {
-    cone: yawClosed(s, SANTA_CONE_L),
-    trim,
-    pom,
-    shade: santaShade(s),
-    // 暗面淡出：|s|≤0.2 全隐，0.5 时约 0.3，|s|=1 回到 1（正面不剩帽尖的小黑点）。
-    shadeAlpha: ease01(Math.max(0, Math.min(1, (Math.abs(s) - 0.2) / 0.8))),
-    highlightX: 120 + 20 * s,
-    highlightRot: -0.3 * s,
-  };
-}
-
-/** 帽尖暗面：朝左是原画细条，朝右是镜像，中间随 |s| 收拢（alpha 同步衰减到 0）。 */
-function santaShade(s: number): Path2D {
-  const k = 0.25 + 0.75 * Math.abs(s);
-  const src = s >= 0 ? mirrorCmds(SANTA_SHADE_L) : SANTA_SHADE_L;
-  const cmds = src.map(([cmd, ...c]) => {
-    const out: PathCmd = [cmd];
-    for (let i = 0; i < c.length; i += 2) {
-      out.push(120 + (c[i] - 120) * k, 32 + (c[i + 1] - 32) * k);
-    }
-    return out;
-  });
-  return cmdsPath(cmds);
+function buildSanta(s: number) {
+  // 折叠的帽尖搭在右前方。缝口、折痕和翻边都随脸偏航，绒球单独受重力影响。
+  const project = (x: number, y: number, depth: number) =>
+    planPoint(HAT_CAMERA, s, 120, y - depth * HAT_CAMERA.rise, x - 120, depth);
+  const [x, y] = project(163, 28, 32);
+  const [fold, foldY] = project(135, 17, 32);
+  const [peak] = project(126, 0, 16);
+  const [rimX, rimY] = project(120, 42, 14);
+  const [rightX, rightY] = project(160, 42, 14);
+  const rimAngle = Math.atan2(rightY - rimY, rightX - rimX);
+  const light = project(103, 16, 19);
+  const cone = new Path2D(`
+    M 85 40
+    C 87 17 100 0 ${peak} 0
+    C ${x - 17} 0 ${x - 3} 9 ${x + 2} ${y}
+    Q ${x} ${y + 5} ${x - 5} ${y + 2}
+    Q ${x - 8} 32 155 40
+    Q 120 50 85 40 Z
+  `);
+  const shadow = new Path2D(`
+    M ${fold - 12} ${foldY - 2}
+    Q ${x - 15} 12 ${x} ${y + 5}
+    L 157 40 Q ${fold + 10} 23 ${fold - 12} ${foldY - 2} Z
+  `);
+  const crease = new Path2D(`M ${fold} ${foldY} Q ${x - 13} ${foldY} ${x - 3} ${y + 3}`);
+  return { cone, shadow, crease, x, y, rimX, rimY, rimAngle, light };
 }
 
 export const santaHat: HatDef = {
-  bounds: { top: 3, bottom: 57 },
-  draw(ctx: CanvasRenderingContext2D, s: number): void {
-    const geo = cachedGeo('santa', s, buildSanta);
+  bounds: { top: -2, bottom: 58 },
+  draw(ctx, s, drop) {
+    const { cone, shadow, crease, x, y, rimX, rimY, rimAngle, light } = cachedGeo('santa', s, buildSanta);
+    ctx.lineJoin = 'round';
     ctx.strokeStyle = ink;
-    ctx.lineWidth = 3.0;
-    // 帽身：左前受光、折下来的内侧压暗，再描边。
-    ctx.fillStyle = '#d9534f';
-    ctx.fill(geo.cone);
+    ctx.lineWidth = 3;
+    ctx.fillStyle = '#df5143';
+    ctx.fill(cone);
     ctx.save();
-    ctx.clip(geo.cone);
-    ctx.fillStyle = '#e4675d';
+    ctx.clip(cone);
+    ctx.fillStyle = '#b93736';
+    ctx.fill(shadow);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 2;
+    ctx.stroke(crease);
+    ctx.fillStyle = '#fa7960';
     ctx.beginPath();
-    ctx.ellipse(geo.highlightX, 21, 2.6, 11, geo.highlightRot, 0, Math.PI * 2);
+    ctx.ellipse(...light, 3, 10, 0.76, 0, Math.PI * 2);
     ctx.fill();
-    if (geo.shadeAlpha > 0.01) {
-      ctx.globalAlpha *= geo.shadeAlpha;
-      ctx.fillStyle = '#b83c38';
-      ctx.fill(geo.shade);
-    }
     ctx.restore();
-    ctx.stroke(geo.cone);
-    // 白绒翻边：圆球拼出的云朵轮廓，双倍线宽描边再填充，只留外沿墨线。
-    ctx.lineWidth = 6.0;
-    ctx.stroke(geo.trim);
-    ctx.fillStyle = '#fff6ec';
-    ctx.fill(geo.trim);
-    // 绒球
+    ctx.stroke(cone);
+
+    ctx.save();
+    ctx.translate(rimX - 120, rimY - 42);
+    pivot(ctx, 120, 42, rimAngle);
+    ctx.fillStyle = '#fff6e5';
+    ctx.fill(trim);
+    ctx.stroke(trim);
+    ctx.restore();
+
+    ctx.translate(x, y);
+    ctx.rotate(drop * 0.72);
+    ctx.translate(0, 7);
     ctx.lineWidth = 5.6;
-    ctx.stroke(geo.pom);
-    ctx.fillStyle = '#fff6ec';
-    ctx.fill(geo.pom);
+    ctx.stroke(pom);
+    ctx.fillStyle = '#fff6e5';
+    ctx.fill(pom);
   },
 };

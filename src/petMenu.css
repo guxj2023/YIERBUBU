@@ -159,6 +159,7 @@ button.has-submenu {
   justify-content: space-between;
   gap: 8px;
 }
+:root[data-expand="left"] .submenu-arrow { transform: scaleX(-1); }
 .submenu-arrow {
   flex: none;
   width: 14px;

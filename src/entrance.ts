@@ -560,7 +560,7 @@ export function drawEntrance(
   ctx.restore();
   // 帽子跟着钻出来的头一起：仍在外层 clipAboveKeyboard 裁剪内、且坐标已是头部局部，
   // sideMix 0（正面）→ 1（朝左 3/4），帽子 yaw 同步从 0 转到 -1，和落座后的待机无缝衔接。
-  if (hat !== 'none') drawHat(ctx, new DOMMatrix(), hat, -pose.sideMix);
+  drawHat(ctx, hat, -pose.sideMix);
   ctx.restore();
 
   // 5. 扒在键盘后沿的两只小爪，放在键盘前景上方。

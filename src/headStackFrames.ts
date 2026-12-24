@@ -1,3 +1,4 @@
+import { drawHat, type HatId } from './hat';
 import { colors, ink, outlineWidth, type Character } from './bearScene';
 import { clamp, oval, smoothStep } from './drawUtils';
 import { drawStackEarPods } from './earPods';
@@ -221,7 +222,7 @@ function drawTop(ctx: Ctx, guest: Character, i: number, frame: number): void {
 }
 
 // 主动作和入退场的爱心共用参考坐标，进出时由场景单独绘制角色。
-export function drawStackPose(ctx: Ctx, host: Character, { frame, hearts, impactMs }: HeadStackPose, wired = false): void {
+export function drawStackPose(ctx: Ctx, host: Character, { frame, hearts, impactMs }: HeadStackPose, wired = false, hat: HatId = 'none'): void {
   if (frame === null && !hearts.amount) return;
   ctx.save();
   ctx.translate(37, 0);
@@ -234,6 +235,8 @@ export function drawStackPose(ctx: Ctx, host: Character, { frame, hearts, impact
     ctx.lineJoin = 'round';
     ctx.strokeStyle = ink;
     drawHost(ctx, host, i, frame);
+    // 落地时耳朵被遮住，按下方角色这一帧的头顶轮廓定位，后画的伙伴自然遮住帽顶。
+    if (hat !== 'none') drawHat(ctx, hat, 0, { transform: ctx.getTransform(), path: chins[i] });
     // 落掌后耳塞从爪子下滑出。准备姿势的耳廓画在上层，耳塞需贴在耳廓正面。
     if (wired && impactMs >= 0) drawStackEarPods(ctx, impactMs);
     drawTop(ctx, host === '一二' ? '布布' : '一二', i, frame);

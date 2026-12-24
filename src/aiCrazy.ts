@@ -1,8 +1,7 @@
-import { EARPODS_MODEL_ID, type WornHeadphones } from './accessories';
+import type { WornHeadphones } from './accessories';
 import { bearToScene, colors, ink, type Character, type HeadHitArea } from './bearScene';
-import { mix } from './drawUtils';
 import { transitionFrame } from './aiCrazyTransition';
-import { drawWithHeadphones, restingEars } from './aiVectorFrame';
+import { drawWithHeadphones, earPose } from './aiVectorFrame';
 
 type Ctx = CanvasRenderingContext2D;
 type Oval = [x: number, y: number, rx: number, ry: number, tilt?: number];
@@ -266,21 +265,9 @@ export function drawCrazy(ctx: Ctx, character: Character, ms: number, worn: Worn
     : transitionFrame(character, poses[index], entering, p, k, fromBear);
   const nod = leaving ? -3.6 * Math.sin(Math.PI * p) * Math.sqrt(p) : 0;
   const scene = nod ? toScene.translate(0, nod) : toScene;
-  const head = worn ? new DOMMatrix() : null;
-  if (head) {
-    const { leftEar: left, rightEar: right } = restingEars(character);
-    const [x1, y1, x2, y2] = earCenters[index];
-    const a = toBear.transformPoint({ x: x1, y: y1 + nod });
-    const b = toBear.transformPoint({ x: x2, y: y2 + nod });
-    const angle = Math.atan2(b.y - a.y, b.x - a.x) - Math.atan2(right.y - left.y, right.x - left.x);
-    // Earbuds follow both ears. A rigid headband keeps its size and
-    // pivots about the midpoint as the head turns.
-    const span = Math.hypot(b.x - a.x, b.y - a.y) / Math.hypot(right.x - left.x, right.y - left.y);
-    const cx = (left.x + right.x) / 2, cy = (left.y + right.y) / 2;
-    head.translateSelf(mix(cx, (a.x + b.x) / 2, k), mix(cy, (a.y + b.y) / 2, k))
-      .rotateSelf(k * angle * 180 / Math.PI)
-      .scaleSelf(worn === EARPODS_MODEL_ID ? mix(1, span, k) : 1).translateSelf(-cx, -cy);
-  }
-  drawWithHeadphones(ctx, character, worn, head, scene, frame.draw, frame.drawOverEarPods);
-  return { path: frame.body, transform: scene };
+  const [x1, y1, x2, y2] = earCenters[index];
+  const head = earPose(character,
+    toBear.transformPoint({ x: x1, y: y1 + nod }),
+    toBear.transformPoint({ x: x2, y: y2 + nod }), k);
+  return drawWithHeadphones(ctx, character, worn, head, scene, frame.body, frame.draw, frame.drawOverEarPods);
 }

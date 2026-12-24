@@ -1,3 +1,4 @@
+import { drawHat, type HatId } from './hat';
 import {
   bubuHead, bubuHeadStrokeClip, colors, drawBearScene, drawBubuEar, ink, outlineWidth,
   sideHead, smile, type Character, type Workstation,
@@ -238,12 +239,12 @@ function drawFallingHeadphones(
 
 export function drawHeadStackFrame(
   ctx: CanvasRenderingContext2D, workstation: Workstation, host: Character, pose: HeadStackPose,
-  headphones: WornHeadphones,
+  headphones: WornHeadphones, hat: HatId = 'none',
 ): void {
   const wired = headphones === EARPODS_MODEL_ID;
   const overEar = wired ? null : headphones;
   if (pose.frame !== null) {
-    drawStackPose(ctx, host, pose, wired);
+    drawStackPose(ctx, host, pose, wired, hat);
     return;
   }
 
@@ -263,6 +264,8 @@ export function drawHeadStackFrame(
     1 - smoothStep(jump / 0.55), null, false,
     { x: 18 * lean, y: -8 * Math.sin(Math.PI * jump) },
     { x: -(24 + 14 * space) * lean, y: 4 * flinch }, false, worn ? headphones : null);
+  // The visitor and falling headphones pass in front of the host.
+  drawHat(ctx, hat, 1.8 * lean - 1, head);
   if (overEar && swatMs > 0 && swatMs < headphoneFlightMs) {
     drawFallingHeadphones(ctx, overEar, head.transform, swatMs / headphoneFlightMs, 0.9 * lean);
   }

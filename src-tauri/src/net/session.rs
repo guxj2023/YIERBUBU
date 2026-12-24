@@ -70,7 +70,7 @@ impl Session {
 
     async fn exchange(
         &self,
-        initial: &impl Fn(&Companion) -> [String; 2],
+        initial: &impl Fn(&Companion) -> Vec<String>,
         stats: &impl Fn() -> Vec<String>,
         receive: &impl Fn(&Session, &str),
     ) {
@@ -84,10 +84,13 @@ impl Session {
         let (mut sink, mut incoming) = socket.split();
         let (tx, mut rx) = mpsc::unbounded_channel::<String>();
         // 先入队 hello 和完整状态，再允许其他线程发帧。
-        for frame in initial(&self.identity) {
-            tx.send(frame).expect("new session owns the receiver");
+        {
+            let mut outbound = self.outbound.lock().unwrap();
+            for frame in initial(&self.identity) {
+                tx.send(frame).expect("new session owns the receiver");
+            }
+            *outbound = Some(tx.clone());
         }
-        *self.outbound.lock().unwrap() = Some(tx.clone());
 
         // 每次连接在 hello 和 state 后补发一次，之后只发变化的当日累计值。
         // 切房、掉线会与读写一起取消，不给旧会话留下后台任务。
@@ -133,7 +136,7 @@ impl Session {
 /// 全应用只运行一个连接循环。连续切换时只取最新会话，旧任务不会再发布发送通道。
 pub(super) async fn follow(
     mut sessions: watch::Receiver<Arc<Session>>,
-    initial: impl Fn(&Companion) -> [String; 2],
+    initial: impl Fn(&Companion) -> Vec<String>,
     stats: impl Fn() -> Vec<String>,
     receive: impl Fn(&Session, &str),
     clear: impl Fn(&Session),
@@ -179,7 +182,7 @@ mod tests {
         Session::new(identity, true, || "name".into())
     }
 
-    fn handshake(identity: &Companion) -> [String; 2] {
+    fn handshake(identity: &Companion) -> Vec<String> {
         initial_frames(
             identity,
             json!({"t":"state", "keyboardLayout":"87"}),

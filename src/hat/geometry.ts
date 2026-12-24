@@ -25,7 +25,20 @@ export interface HatDef {
   /** 单独放大一档，锚在 pivotY（帽筒下沿）。 */
   extraScale?: { scale: number; pivotY: number };
   /** s 是钳到 [-1, 1] 的 yaw；几何自己按 yaw 档位取缓存。 */
-  draw(ctx: CanvasRenderingContext2D, s: number): void;
+  draw(ctx: CanvasRenderingContext2D, s: number, drop: number): void;
+}
+
+/** 将局部的下方向对齐屏幕竖线。镜像时也保持朝下，倒立时限制摆幅。 */
+export function hangingAngle({ a, c, d }: DOMMatrix): number {
+  const angle = Math.atan2(c * Math.sign(a), Math.abs(a));
+  return d > 0 ? Math.max(-0.55, Math.min(0.55, angle)) : 0;
+}
+
+/** 绕挂点旋转，调用方用 save/restore 限定到单件挂饰。 */
+export function pivot(ctx: CanvasRenderingContext2D, x: number, y: number, angle: number): void {
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.translate(-x, -y);
 }
 
 /* ───────── yaw 的参数化工具 ───────── */
@@ -37,35 +50,12 @@ export type PathCmd = [cmd: string, ...coords: number[]];
 export const HAT_CX = 118;
 export const fmt = (v: number): string => v.toFixed(2);
 export const ptStr = (p: ArrayLike<number>): string => `${fmt(p[0])} ${fmt(p[1])}`;
-export const ease01 = (t: number): number => t * t * (3 - 2 * t);
-
-/** 三段插值：s=-1 → L（朝左 3/4 原画）、s=0 → F（正面）、s=+1 → R。两端导数为 0，过正面不折角。 */
-export function yaw3(s: number, L: number, F: number, R: number): number {
-  return s < 0 ? L + (F - L) * ease01(1 + s) : F + (R - F) * ease01(s);
-}
-
-/** 点的三段 yaw 插值；R 缺省取 L 关于帽子中线（HAT_PIVOT_X）的镜像。 */
-export function yawPt(s: number, L: Pt, F: Pt, R?: Pt): [number, number] {
-  const rx = R ? R[0] : 2 * HAT_PIVOT_X - L[0];
-  const ry = R ? R[1] : L[1];
-  return [yaw3(s, L[0], F[0], rx), yaw3(s, L[1], F[1], ry)];
-}
-
 export const mirrorX = (x: number): number => 2 * HAT_PIVOT_X - x;
 
 /** 逐点 L→R 线性插值（配对好的点用：L 在朝左原画的位置，R 是它在朝右镜像里的对应点）。 */
 export function mixPt(s: number, L: Pt, R: Pt): [number, number] {
   const t = (s + 1) / 2;
   return [L[0] + (R[0] - L[0]) * t, L[1] + (R[1] - L[1]) * t];
-}
-
-/** 逐点镜像（开路径 / 饰物用）。 */
-export function mirrorCmds(cmds: readonly PathCmd[]): PathCmd[] {
-  return cmds.map(([cmd, ...c]) => {
-    const out: PathCmd = [cmd];
-    for (let i = 0; i < c.length; i += 2) out.push(mirrorX(c[i]), c[i + 1]);
-    return out;
-  });
 }
 
 /**
@@ -138,18 +128,10 @@ export function yawPath(s: number, L: readonly PathCmd[], R: readonly PathCmd[])
   return new Path2D(d);
 }
 
-/** 直接把命令表转成路径（平移/镜像过的静态形状用）。 */
-export function cmdsPath(cmds: readonly PathCmd[]): Path2D {
-  let d = '';
-  for (const [cmd, ...c] of cmds) {
-    d += cmd + ' ';
-    for (let i = 0; i < c.length; i += 2) d += ptStr([c[i], c[i + 1]]) + ' ';
-  }
-  return new Path2D(d);
-}
-
 /** 闭合轮廓的 yaw 路径：R 自动取对侧镜像（revMirrorClosed）。 */
-export function yawClosed(s: number, L: readonly PathCmd[]): Path2D {
+export function yawClosed(s: number, L: readonly PathCmd[], front?: readonly PathCmd[]): Path2D {
+  // 弯折的帽尖不能直接左右平均，经过正面时使用独立的圆滑轮廓。
+  if (front) return yawPath(2 * Math.abs(s) - 1, front, s < 0 ? L : revMirrorClosed(L));
   return yawPath(s, L, revMirrorClosed(L));
 }
 
@@ -306,9 +288,11 @@ export interface BeadRowStyle {
   highlight?: boolean;
 }
 
-export function drawBeadRow(ctx: CanvasRenderingContext2D, strands: readonly Strand[], style: BeadRowStyle): void {
+export function drawBeadRow(ctx: CanvasRenderingContext2D, strands: readonly Strand[], style: BeadRowStyle, drop: number): void {
   ctx.lineWidth = style.lineWidth;
   for (const [i, { x, y0, yb }] of strands.entries()) {
+    ctx.save();
+    pivot(ctx, x, y0, drop);
     const lineEnd = style.beadCount === 1 ? yb : y0 + style.beadFirst + (style.beadCount - 1) * style.beadGap;
     ctx.beginPath();
     ctx.moveTo(x, y0);
@@ -328,6 +312,7 @@ export function drawBeadRow(ctx: CanvasRenderingContext2D, strands: readonly Str
         ctx.fill();
       }
     }
+    ctx.restore();
   }
 }
 

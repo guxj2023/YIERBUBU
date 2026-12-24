@@ -2,6 +2,7 @@
 
 use tauri::Manager;
 
+mod action_catalog;
 mod ai;
 mod character_packs;
 mod desktop;
@@ -78,6 +79,7 @@ fn main() {
     let builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
 
     let build = builder
+        .manage(action_catalog::ActionCatalog::default())
         .setup(|app| {
             #[cfg(windows)]
             game_mode::log_startup("desktop setup", "begin");
@@ -141,6 +143,7 @@ fn main() {
             net::commands::set_companion_idle,
             net::commands::set_companion_headphones,
             net::commands::set_companion_music,
+            desktop::register_pet_actions,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]

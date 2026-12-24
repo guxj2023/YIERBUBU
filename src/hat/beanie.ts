@@ -11,7 +11,7 @@ interface BeanieGeo {
   pom: Path2D;
   domeRibs: { bx: number; cx: number; tx: number }[];
 }
-const BEANIE_FOLD_RIBS = [88, 98, 108, 118, 128, 138, 148, 156];
+const BEANIE_FOLD_RIBS = [88, 96, 105, 115, 125, 135, 144, 152];
 
 /** 针织半球帽身：贴球形头顶，朝左时顶部略偏左（原画），朝右时镜像。 */
 const BEANIE_DOME_L: PathCmd[] = [
@@ -41,7 +41,7 @@ function buildBeanie(s: number): BeanieGeo {
   const pom = ballCluster(pcx, 5.6, [5.2, 5.0], 6, 0.35, [4.3, 3.9], [3.0, 2.9]);
   // 帽身罗纹：底、腰、顶三条轴线的 x 随 yaw 平移（原画 117 / 117 / 116，正面 120）。
   const cBase = 120 + 3 * s, cCtrl = 120 + 3 * s, cTop = 120 + 4 * s;
-  const domeRibs = [-24, -13, -2, 9, 20].map((x) => ({
+  const domeRibs = [-24, -12, 0, 12, 24].map((x) => ({
     bx: cBase + x, cx: cCtrl + x * 1.05, tx: cTop + x * 0.34,
   }));
   return { dome, fold, pom, domeRibs };
@@ -59,12 +59,26 @@ export const beanieHat: HatDef = {
     ctx.fill(geo.dome);
     ctx.save();
     ctx.clip(geo.dome);
+    ctx.lineCap = 'round';
     ctx.strokeStyle = '#b5413c';
     ctx.lineWidth = 1.5;
     for (const { bx, cx, tx } of geo.domeRibs) {
       ctx.beginPath();
       ctx.moveTo(bx, 43);
       ctx.quadraticCurveTo(cx, 24, tx, 7);
+      ctx.stroke();
+    }
+    // 左侧罗纹受光，短针脚沿着帽身弧线排列。
+    ctx.strokeStyle = '#f4846c';
+    ctx.lineWidth = 1.8;
+    for (let i = 0; i < 2; i++) {
+      const { bx, cx, tx } = geo.domeRibs[i];
+      const x = (bx + 2 * cx + tx) / 4;
+      ctx.beginPath();
+      ctx.moveTo(x + 1, 27);
+      ctx.lineTo(x + 2, 24);
+      ctx.moveTo(x + 3, 21);
+      ctx.lineTo(x + 5, 18);
       ctx.stroke();
     }
     ctx.restore();
@@ -80,8 +94,9 @@ export const beanieHat: HatDef = {
     ctx.lineWidth = 1.5;
     for (const x of BEANIE_FOLD_RIBS) {
       ctx.beginPath();
-      ctx.moveTo(x, 30);
-      ctx.lineTo(x + 0.4, 58);
+      const offset = (x - 120) / 32;
+      ctx.moveTo(x - offset, 36);
+      ctx.quadraticCurveTo(x + offset, 43, x - offset, 54);
       ctx.stroke();
     }
     ctx.restore();

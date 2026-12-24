@@ -19,14 +19,14 @@ const MAG_BRIM = new Path2D(`
   Z
 `);
 const MAG_BODY = new Path2D(`
-  M 89 13
+  M 89 17
   C 90.5 24 92 35 93.5 43
   L 146.5 43
-  C 148 35 149.5 24 151 13
+  C 148 35 149.5 24 151 17
   Z
 `);
 const MAG_TOP = new Path2D();
-MAG_TOP.ellipse(120, 13, 31, 7.4, 0, 0, Math.PI * 2);
+MAG_TOP.ellipse(120, 17, 31, 7.4, 0, 0, Math.PI * 2);
 const MAG_BAND = new Path2D(`
   M 92 30.5
   C 104 35 136 35 148 30.5
@@ -35,6 +35,18 @@ const MAG_BAND = new Path2D(`
   Z
 `);
 const MAG_BAND_TRIM = new Path2D(`M 92.7 37.7 C 104 41.9 136 41.9 147.3 37.6`);
+
+// 兔耳共用帽口锚点。一只直立，另一只耳尖向外翻折。
+const ears = new Path2D(`
+  M -9 14 C -18 -10 -5 -15 -3 8 L -3 14 Z
+  M 2 14 C 1 3 5 -3 11 -2 C 20 -1 20 9 14 8
+  Q 11 8 10 5 L 9 14 Z
+`);
+const innerEars = new Path2D(`
+  M -8 12 C -14 -5 -7 -6 -6 12 Z
+  M 5 12 Q 4 4 9 2 Q 7 7 7 12 Z
+`);
+const earFold = new Path2D('M 10 5 Q 9 3 10 2');
 
 interface MagicianGeo {
   brim: Path2D;
@@ -45,12 +57,12 @@ interface MagicianGeo {
   buckle: [number, number];
   highlightX: number;
   highlightRot: number;
-  ears: { x: number; y: number; rot: number }[];
+  earX: number;
 }
 
 function buildMagician(s: number): MagicianGeo {
   const [bx, by0] = planPoint(HAT_CAMERA, s, 120, 36.8, 0, 29);
-  const earX = planPoint(HAT_CAMERA, s, 120, 13, 0, -5)[0];
+  const earX = planPoint(HAT_CAMERA, s, 120, 17, 0, -5)[0];
   return {
     brim: MAG_BRIM,
     body: MAG_BODY,
@@ -60,15 +72,12 @@ function buildMagician(s: number): MagicianGeo {
     buckle: [bx, by0 - 29 * HAT_CAMERA.rise],
     highlightX: 120 + 21 * s,
     highlightRot: -0.2 * s,
-    ears: [
-      { x: earX - 5.6, y: 2.0, rot: -0.16 },
-      { x: earX + 5.6, y: 2.0, rot: 0.16 },
-    ],
+    earX,
   };
 }
 
 export const magicianHat: HatDef = {
-  bounds: { top: -7, bottom: 57 },
+  bounds: { top: -8, bottom: 57 },
   draw(ctx: CanvasRenderingContext2D, s: number): void {
     const geo = cachedGeo('magician', s, buildMagician);
     ctx.lineJoin = 'round';
@@ -79,29 +88,29 @@ export const magicianHat: HatDef = {
     ctx.fill(geo.brim);
     ctx.stroke(geo.brim);
     // 筒身：左前受光。
-    ctx.fillStyle = '#2f2a3b';
+    ctx.fillStyle = '#39344c';
     ctx.fill(geo.body);
     ctx.save();
     ctx.clip(geo.body);
-    ctx.fillStyle = '#443d57';
+    ctx.fillStyle = '#554e6d';
     ctx.beginPath();
     ctx.ellipse(geo.highlightX, 26, 3.6, 14, geo.highlightRot, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
     ctx.stroke(geo.body);
     // 兔耳：从帽口后侧探出，底部被顶面盖住。
-    for (const ear of geo.ears) {
-      ctx.lineWidth = 2.8;
-      ctx.fillStyle = '#fff6ec';
-      ctx.beginPath();
-      ctx.ellipse(ear.x, ear.y, 3.3, 8.4, ear.rot, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-      ctx.fillStyle = '#f3b0aa';
-      ctx.beginPath();
-      ctx.ellipse(ear.x, ear.y + 0.2, 1.5, 5.0, ear.rot, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.save();
+    ctx.translate(geo.earX, 0);
+    ctx.lineWidth = 2.6;
+    ctx.fillStyle = '#fff6ec';
+    ctx.fill(ears);
+    ctx.stroke(ears);
+    ctx.fillStyle = '#f3b0aa';
+    ctx.fill(innerEars);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.5;
+    ctx.stroke(earFold);
+    ctx.restore();
     // 顶面
     ctx.fillStyle = '#423c53';
     ctx.fill(geo.top);

@@ -31,6 +31,7 @@ interface PetMenuState {
   theme?: 'warm' | 'cool';
   switchLabel?: string;
   menuActions?: readonly MenuActionSummary[];
+  aiActions?: readonly MenuActionSummary[];
   expandLeft?: boolean;
   layoutSeq?: number;
 }
@@ -44,7 +45,7 @@ type MenuActionPayload =
   | HeadphoneAction
   | SliderAction
   | { touchPeer: { kind: 'rub' | 'pinch' | 'headStack' } };
-type CategoryId = 'eat' | 'drink' | 'do';
+type CategoryId = 'eat' | 'drink' | 'do' | 'ai';
 
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
@@ -233,18 +234,22 @@ function applyPanelOffsets(metrics: MenuLayoutMetrics = lastMetrics) {
   const activeMetrics = useCompact
     ? measureCurrentMetrics(false)
     : { ...metrics, rootWidth: Math.max(metrics.rootWidth, liveRootWidth) };
+  // Reserve the widest panel for the window, but anchor children to the open panel.
+  const activeLevel2Width = openSubmenuId
+    ? measurePanel(submenuPanel(submenuById(openSubmenuId)!), false).width
+    : activeMetrics.level2Width;
   const activeLevel3Width = activeCategory
     ? measurePanel(categoryPanels.get(activeCategory)!, false).width
     : activeMetrics.level3Width;
   const idealLevel2 = stageMargin + activeMetrics.rootWidth + panelGap;
-  const idealLevel3 = idealLevel2 + activeMetrics.level2Width + panelGap;
-  let level2 = Math.min(idealLevel2, Math.max(stageMargin, viewportWidth - stageMargin - activeMetrics.level2Width));
+  const idealLevel3 = idealLevel2 + activeLevel2Width + panelGap;
+  let level2 = Math.min(idealLevel2, Math.max(stageMargin, viewportWidth - stageMargin - activeLevel2Width));
   let level3 = Math.min(idealLevel3, Math.max(stageMargin, viewportWidth - stageMargin - activeLevel3Width));
   // If even compact 3-column layout exceeds a narrow work area, keep level 2 and level 3
   // non-overlapping by shifting level 2 beside level 3 while a level-3 panel is open.
-  if (activeCategory && level2 + activeMetrics.level2Width + panelGap > level3) {
-    level2 = Math.max(stageMargin, level3 - panelGap - activeMetrics.level2Width);
-    level3 = Math.max(level2 + activeMetrics.level2Width + panelGap, level3);
+  if (activeCategory && level2 + activeLevel2Width + panelGap > level3) {
+    level2 = Math.max(stageMargin, level3 - panelGap - activeLevel2Width);
+    level3 = Math.max(level2 + activeLevel2Width + panelGap, level3);
     level3 = Math.min(level3, Math.max(stageMargin, viewportWidth - stageMargin - activeLevel3Width));
   }
   stage.style.setProperty('--level-2-offset', `${Math.round(level2)}px`);
@@ -483,6 +488,9 @@ function applyMenuState(state: PetMenuState) {
   }
   renderDynamicMenus(state);
   const isBuiltin = state.isBuiltin !== false;
+  const aiActions = isBuiltin ? state.aiActions ?? [] : [];
+  interactMenu.querySelector<HTMLButtonElement>('[data-category="ai"]')!.hidden = !aiActions.length;
+  renderActionButtons(categoryPanels.get('ai')!, aiActions);
   if (isBuiltin) {
     usingCustomInteract = false;
     hasInteractSubmenu = true;
@@ -507,7 +515,11 @@ function applyMenuState(state: PetMenuState) {
   hasInteractSubmenu = actions.length > 0;
   interactTrigger.hidden = !hasInteractSubmenu;
   closeSubmenus();
-  customInteractMenu.replaceChildren();
+  renderActionButtons(customInteractMenu, actions);
+}
+
+function renderActionButtons(panel: HTMLElement, actions: readonly MenuActionSummary[]) {
+  panel.replaceChildren();
   for (const action of actions) {
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -521,7 +533,7 @@ function applyMenuState(state: PetMenuState) {
         },
       });
     });
-    customInteractMenu.append(btn);
+    panel.append(btn);
   }
 }
 

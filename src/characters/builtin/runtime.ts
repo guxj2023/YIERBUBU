@@ -73,6 +73,8 @@ export function createBuiltinPackRuntime(): PackRuntime {
     const leftPaw = frame.leftPaw as PawMotion | null;
     const rightPaw = frame.rightPaw as PawMotion | null;
 
+    const hat: HatId = isHat(frame.hat) ? frame.hat : 'none';
+
     // 1. Exclusive transitions (exit / entrance / handoff)
     if (frame.transition) {
       if (frame.transition.kind === 'exit') {
@@ -80,7 +82,6 @@ export function createBuiltinPackRuntime(): PackRuntime {
         return [];
       }
       if (frame.transition.kind === 'entrance') {
-        const hat: HatId = isHat(frame.hat) ? frame.hat : 'none';
         drawEntrance(ctx, Math.min(frame.transition.elapsedMs, entranceMs), character, workstation, hat);
         return [];
       }
@@ -118,7 +119,7 @@ export function createBuiltinPackRuntime(): PackRuntime {
       deskIdle = null;
     }
     if (deskIdle?.kind === 'headStack') {
-      drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn);
+      drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn, hat);
       return [];
     }
     if (deskIdle?.kind === 'makeup') {

@@ -22,6 +22,7 @@ use tauri::menu::SubmenuBuilder;
 #[cfg(not(windows))]
 use tauri_plugin_autostart::ManagerExt;
 
+use crate::action_catalog::{ActionCatalog, PetAction};
 use crate::character_packs::{
     picker,
     store::CharacterPackStore,
@@ -645,6 +646,16 @@ fn top_pixels(height: i32) -> i32 {
 #[cfg(target_os = "macos")]
 fn top_logical(height: f64) -> f64 {
     height * SCENE_TOP / (STAGE_HEIGHT + SCENE_TOP)
+}
+
+#[tauri::command]
+pub fn register_pet_actions(app: AppHandle, catalog: State<'_, ActionCatalog>, actions: Vec<PetAction>) {
+    catalog.replace(actions);
+    crate::net::publish_actions(&app);
+    #[cfg(target_os = "linux")]
+    if let Err(err) = rebuild_linux_context_menu(&app, &app.state::<Desktop>()) {
+        eprintln!("failed to refresh AI actions: {err}");
+    }
 }
 
 impl Desktop {
@@ -2289,9 +2300,17 @@ fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> tauri::Resu
             .text("interact-phone", "玩会儿手机")
             .text("interact-sleep", "趴着睡会儿")
             .build()?;
-        let interact_menu = SubmenuBuilder::new(app, "互动")
-            .items(&[&eat_menu, &drink_menu, &do_menu])
-            .build()?;
+        let mut interact = SubmenuBuilder::new(app, "互动")
+            .items(&[&eat_menu, &drink_menu, &do_menu]);
+        let ai_actions = app.state::<ActionCatalog>().ai_menu();
+        if !ai_actions.is_empty() {
+            let mut ai = SubmenuBuilder::new(app, "AI 动作");
+            for action in ai_actions {
+                ai = ai.text(format!("act:{}:{}", meta.selection_version, action.id), &action.label);
+            }
+            interact = interact.item(&ai.build()?);
+        }
+        let interact_menu = interact.build()?;
         let hat_menu = SubmenuBuilder::new(app, "帽子")
             .text("hat-none", "不戴")
             .text("hat-huangdi", "皇上帽")
@@ -3434,6 +3453,7 @@ pub struct PetMenuState {
     theme: &'static str,
     switch_label: String,
     menu_actions: Vec<MenuActionSummary>,
+    ai_actions: Vec<MenuActionSummary>,
     /// 非空 = 这次是从对方窗口打开的，只显示揉头 / 捏脸。
     peer_id: Option<String>,
     /// 那个对端的角色。菜单主题跟它走 —— 右键布布看到布布色，右键一二看到一二色。
@@ -3483,6 +3503,7 @@ pub fn pet_menu_state(app: AppHandle, desktop: State<'_, Desktop>) -> PetMenuSta
         theme: meta.theme,
         switch_label: meta.switch_label,
         menu_actions: meta.menu_actions,
+        ai_actions: app.state::<ActionCatalog>().ai_menu(),
         peer_id,
         peer_character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
