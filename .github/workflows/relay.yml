@@ -6,11 +6,19 @@ on:
     tags: ['relay-v*']
     paths:
       - 'relay/**'
+      - 'src/companion/**'
+      - 'src/main.ts'
+      - 'src/petMenu.ts'
+      - 'tests/*.test.mjs'
       - '.github/workflows/relay.yml'
   pull_request:
     branches: ['feat/companion']
     paths:
       - 'relay/**'
+      - 'src/companion/**'
+      - 'src/main.ts'
+      - 'src/petMenu.ts'
+      - 'tests/*.test.mjs'
       - '.github/workflows/relay.yml'
 
 permissions:
@@ -32,5 +40,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: relay/package-lock.json
+      - name: Test companion events and menu controls
+        working-directory: .
+        run: node --experimental-strip-types --test tests/*.test.mjs
       - run: npm ci --ignore-scripts
       - run: npm test

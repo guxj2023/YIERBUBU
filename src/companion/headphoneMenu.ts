@@ -65,7 +65,6 @@ export function renderHeadphonesMenu(
   const refocus = headphoneFocusSelector(headphonesOptions, document.activeElement);
   headphonesOptions.replaceChildren();
 
-  // 「戴耳机」开关在选项上面；关着时选项整块隐藏。勾选就是当前戴的型号 / 配色。
   headphonesOptions.append(groupLabel('型号'));
   for (const model of HEADPHONE_MODELS) {
     const btn = radioButton(model.label, hp.model === model.id);

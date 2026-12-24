@@ -10,3 +10,4 @@
 !/relay/data/admin-password.json
 /dmg/
 /.workbuddy-ai/
+.DS_Store

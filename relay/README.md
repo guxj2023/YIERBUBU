@@ -56,9 +56,12 @@ relay/
 改协议时，先更新 [共享样例](test/contract.json)，再修改 `protocol.js` 和桌面端的收发逻辑。
 中继在 `hub.js` 的 `HANDLERS` 注册新帧。会改变成员状态的帧还要加入 `MUTATING`。
 
-安装中继依赖和桌面构建环境后，在仓库根目录执行两端回归。中继测试核对实际转发的 JSON，Rust 测试读取同一份 JSON，核对合并后的成员状态。
+桌面端的 [peerBridge.ts](../src/companion/peerBridge.ts) 在画布就绪前暂存联机事件，[peerHeadphones.ts](../src/companion/peerHeadphones.ts) 兼容旧客户端的耳机状态。快捷菜单的耳机选项和窗口滑条分别由 [headphoneMenu.ts](../src/companion/headphoneMenu.ts) 和 [menuSliders.ts](../src/companion/menuSliders.ts) 管理。
+
+使用 Node.js 22.12 以上版本，安装中继依赖和桌面构建环境后，在仓库根目录执行回归。前端单测覆盖事件顺序、按键释放和滑条连续输入。中继测试核对实际转发的 JSON，Rust 测试读取同一份 JSON，核对合并后的成员状态。
 
 ```sh
+node --experimental-strip-types --test tests/*.test.mjs
 npm --prefix relay test
 cargo test --locked --manifest-path src-tauri/Cargo.toml net:: -- --include-ignored
 ```
