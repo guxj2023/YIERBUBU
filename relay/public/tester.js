@@ -82,6 +82,7 @@ const GESTURE_INTERVAL_MS = 90; // 真实揉头是连续的 pointermove，90ms �
 const PERSISTENT_ANIM_HOLD_MS = {
   fishing: 6000,
   phone: 2300,
+  cellExperiment: 18000, // 入场 2.2 秒，完整循环 15 秒。
   sleep: 3250,
 };
 const PERSISTENT_ANIMS = new Set(Object.keys(PERSISTENT_ANIM_HOLD_MS));
@@ -114,9 +115,7 @@ const WALKS = {
   anims: () => ANIMS.map(([, kind]) => ({ t: 'anim', kind, on: true, holdMs: ANIM_DURATIONS[kind] })),
 };
 
-const bots = new Map(); // botId -> peer
 let botSeq = 0;
-const runners = new Map(); // botId -> runner
 const rooms = new Map();
 // 手动关闭只隐藏本页这一轮有人在线的房间，清空再加入时重新显示。
 const hiddenRooms = new Set();
@@ -131,25 +130,28 @@ const T = {
   newOk: document.getElementById('room-new-ok'),
 };
 
-function addMirror(room) {
-  const peer = createMirrorBot({
-    list: room.listEl,
-    room: room.name,
-    bots,
-    seq: ++botSeq,
-    onCreate: (created) => room.bots.set(created.id, created),
-    onCount: () => updateRoom(room),
-    refreshGlobal,
-  });
+function addBot(room, kind) {
+  const peer = kind === 'bot'
+    ? createBot(room)
+    : createMirrorBot({ list: room.listEl, room: room.name, seq: ++botSeq });
+  room.bots.set(peer.id, peer);
+  const onToggle = peer.onToggle;
+  peer.onToggle = (on) => {
+    onToggle(on);
+    updateRoom(room);
+  };
+  peer.onRemove = () => {
+    room.bots.delete(peer.id);
+    updateRoom(room);
+    refreshGlobal();
+  };
+  updateRoom(room);
   refreshGlobal();
-  // 镜像移除时先从房间注销，再重算人数。
-  const inner = peer.onRemove;
-  peer.onRemove = () => { room.bots.delete(peer.id); inner?.(); };
 }
 
 function refreshGlobal() {
-  let count = bots.size;
-  for (const room of rooms.values()) count += room.remoteBots.size;
+  let count = 0;
+  for (const room of rooms.values()) count += room.bots.size + room.remoteBots.size;
   T.bots.textContent = count;
 }
 
@@ -203,6 +205,7 @@ function createRoom(name) {
     peopleCountEl: el.querySelector('.zone-people .zone-count'),
     botsCountEl: el.querySelector('.zone-bots .zone-count'),
     bots: new Map(),
+    actions: [],
     people: new Map(),
     remoteBots: new Map(),
     // 刚创建的房间先留给管理员添加测试员，使用过后再跟随成员自动收起。
@@ -211,10 +214,7 @@ function createRoom(name) {
   rooms.set(name, room);
   el.querySelector('.room-remove').addEventListener('click', () => removeRoom(name, { hide: true }));
   el.querySelectorAll('[data-add]').forEach((button) => {
-    button.addEventListener('click', () => {
-      if (button.dataset.add === 'bot') createBot(room);
-      else addMirror(room);
-    });
+    button.addEventListener('click', () => addBot(room, button.dataset.add));
   });
   updateRoom(room);
   restoreEmpty();
@@ -231,10 +231,8 @@ function removeRoom(name, { hide = false } = {}) {
   // 拷成数组再遍历 —— dispose 会从 room.bots 里删自己。
   // 必须走 dispose，不能只关 socket：镜像还有一条 watch 订阅，只关主 socket 会漏。
   for (const peer of [...room.bots.values()]) {
-    runners.get(peer.id)?.stopAll();
-    peer.dispose?.();
-    bots.delete(peer.id);
-    runners.delete(peer.id);
+    peer.runner?.stopAll();
+    peer.dispose();
   }
   room.el.remove();
   refreshGlobal();
@@ -242,7 +240,7 @@ function removeRoom(name, { hide = false } = {}) {
 }
 
 
-/** 一个测试员：公共骨架 + 四组测试按钮。 */
+/** 一个测试员：公共骨架 + 各组测试按钮。 */
 function createBot(room) {
   const peer = createPeer({
     kind: 'bot',
@@ -252,69 +250,68 @@ function createBot(room) {
     prefix: '测试员',
     seq: ++botSeq,
   });
-  const { id } = peer;
-  bots.set(id, peer);
-  room.bots.set(id, peer);
-  updateRoom(room);
-  refreshGlobal();
-
   const q = peer.q;
   const botSend = (frame) => peer.send(frame);
-  // 四组共用一个跑步器：开始 / 暂停 / 结束，进度实时显示当前动作。
+  // 各组共用一个跑步器：开始 / 暂停 / 结束，进度实时显示当前动作。
   const runner = createRunner(peer.el, {
     send: botSend,
     connected: peer.connected,
     layout: () => q('.layout').value,
   });
-  runners.set(id, runner);
+  peer.runner = runner;
+  runner.setCatalog(room.actions);
   peer.onToggle = (on) => {
     if (!on) runner.stopAll();
     runner.paint();
-    refreshGlobal();
-    updateRoom(room);
-  };
-  peer.onRemove = () => {
-    runner.stopAll();
-    bots.delete(id);
-    runners.delete(id);
-    room.bots.delete(id);
-    refreshGlobal();
-    updateRoom(room);
   };
   peer.onReconnect = () => runner.stopAll();
 
   peer.el.querySelectorAll('[data-op]').forEach((b) => {
     b.addEventListener('click', () => {
-      runner.interrupt();
-      const op = b.dataset.op;
-      botSend({ t: 'op', op });
-      const up = releaseOpOf(op);
-      if (up) setTimeout(() => botSend({ t: 'op', op: up }), PRESS_HOLD_MS);
+      runner.stopAll();
+      sendOp(botSend, b.dataset.op);
     });
   });
-  bindAnimButtons(peer, runner);
+  bindAnimButtons(peer);
   peer.el.querySelectorAll('[data-gesture]').forEach((b) => {
     b.addEventListener('click', () => {
-      runner.interrupt();
+      runner.stopAll();
       const frames = gestureFrames(b.dataset.gesture, b.dataset.gestureTarget, room);
       frames.forEach((frame, index) => setTimeout(() => botSend(frame), index * GESTURE_INTERVAL_MS));
     });
   });
+  return peer;
 }
 
-function bindAnimButtons(peer, runner) {
+function sendOp(send, op) {
+  send({ t: 'op', op });
+  const up = releaseOpOf(op);
+  if (up) setTimeout(() => send({ t: 'op', op: up }), PRESS_HOLD_MS);
+}
+
+function bindAnimButtons(peer) {
   peer.el.querySelectorAll('[data-anim]').forEach((b) => {
-    b.addEventListener('click', () => { runner?.interrupt(); peer.send({ t: 'anim', kind: b.dataset.anim, on: true }); });
+    b.addEventListener('click', () => {
+      const kind = b.dataset.anim;
+      if (PERSISTENT_ANIMS.has(kind)) {
+        peer.runner.start(b.closest('.bot-group'), [{ t: 'anim', kind, on: true, holdMs: ANIM_DURATIONS[kind] }]);
+      } else {
+        peer.runner.stopAll();
+        peer.send({ t: 'anim', kind, on: true });
+      }
+    });
   });
 }
 
 function repaintAnimGroups() {
-  for (const peer of bots.values()) {
-    const pane = peer.el.querySelector('.bot-group[data-kind="anims"] .bot-pane');
-    if (!pane) continue;
-    pane.innerHTML = ANIMS.map(([label, kind]) =>
-      '<button data-anim="' + kind + '">' + label + '</button>').join('');
-    bindAnimButtons(peer, runners.get(peer.id));
+  for (const room of rooms.values()) {
+    for (const peer of room.bots.values()) {
+      const pane = peer.el.querySelector('.bot-group[data-kind="anims"] .bot-pane');
+      if (!pane) continue;
+      pane.innerHTML = ANIMS.map(([label, kind]) =>
+        '<button data-anim="' + kind + '">' + label + '</button>').join('');
+      bindAnimButtons(peer);
+    }
   }
 }
 
@@ -400,9 +397,9 @@ let lastSnapshotData = null;
 function syncRooms(data) {
   lastSnapshotData = data;
   const active = new Map();
-  for (const { room, members } of data.detail || []) {
+  for (const { room, members, actions = [] } of data.detail || []) {
     if (!members.length) continue;
-    active.set(room, members);
+    active.set(room, { members, actions });
     if (!hiddenRooms.has(room)) createRoom(room);
   }
   for (const name of hiddenRooms) {
@@ -411,7 +408,12 @@ function syncRooms(data) {
   syncLobby(data);
   for (const [name, view] of rooms) {
     const people = [], remoteBots = [];
-    for (const member of active.get(name) || []) {
+    const { members = [], actions = [] } = active.get(name) || {};
+    if (JSON.stringify(actions) !== JSON.stringify(view.actions)) {
+      view.actions = actions;
+      for (const peer of view.bots.values()) peer.runner?.setCatalog(actions);
+    }
+    for (const member of members) {
       if (!isVirtualId(member.id)) people.push(member);
       // 本页已有控制卡的虚拟用户不重复显示，其他工作台的连接仍要可见。
       else if (!view.bots.get(member.id)?.connected()) remoteBots.push(member);
@@ -584,15 +586,32 @@ bindNoteEditor();
 start();
 
 /**
- * 一张卡片里的四组测试共用这个跑步器。
+ * 一张卡片里的各组测试共用这个跑步器。
  *   idle → running ⇄ paused → idle
  * 同一时间只有一组在跑；开始另一组会先结束当前组。
  */
 function createRunner(card, { send, connected, layout }) {
   const groups = [...card.querySelectorAll('.bot-group')];
-  let active = null; // { kind, frames, i, current, timer, section }
+  let active = null; // { kind, frames, index, timer, section }
+
+  const catalog = card.querySelector('[data-kind="catalog"]');
+  let catalogFrames = [];
+
+  function setCatalog(actions) {
+    if (active?.section === catalog) stopAll();
+    catalog.hidden = !actions.length;
+    catalogFrames = actions;
+    catalog.querySelector('.bot-pane').replaceChildren(...catalogFrames.map(frame => {
+      const button = document.createElement('button');
+      button.textContent = frame.label;
+      button.dataset.action = frame.kind;
+      button.onclick = () => start(catalog, [frame]);
+      return button;
+    }));
+  }
 
   const intervalOf = (frame, kind) => {
+    if (kind === 'catalog') return frame.ms;
     if (kind === 'anims') return frame?.holdMs ?? 3000;
     if (kind === 'gestures') return GESTURE_INTERVAL_MS;
     return WALK_INTERVAL_MS;
@@ -612,43 +631,41 @@ function createRunner(card, { send, connected, layout }) {
       const progress = section.querySelector('.run-progress');
       progress.hidden = !isActive;
       if (!isActive) continue;
-      // 显示正在演的这一项：i 指向下一项，current 才是刚发出去的那一项。
-      const index = Math.min(active.current, active.frames.length - 1);
-      const done = Math.min(active.current + 1, active.frames.length);
-      progress.querySelector('.run-label').textContent = describe(active.frames[index]);
+      const done = active.index + 1;
+      progress.querySelector('.run-label').textContent = describe(active.frames[active.index]);
       progress.querySelector('.run-count').textContent =
         done + ' / ' + active.frames.length + (paused ? ' · 已暂停' : '');
       // 底部进度条只读这个比例，CSS 用 scaleX 填。
-      progress.style.setProperty('--run-progress', String(active.frames.length ? done / active.frames.length : 0));
+      progress.style.setProperty('--run-progress', String(done / active.frames.length));
     }
   }
 
   function tick() {
     if (!active) return;
-    if (active.i >= active.frames.length || !connected()) return stopAll();
+    if (active.index + 1 >= active.frames.length || !connected()) return stopAll();
     // 持续状态不会自己结束，切下一项前才收；短动作自然退场，不提前发 animOff。
-    const previous = active.frames[active.current];
+    const previous = active.frames[active.index];
     if (active.kind === 'anims' && previous && PERSISTENT_ANIMS.has(previous.kind)) {
       send({ t: 'animOff' });
     }
-    const frame = active.frames[active.i];
-    const hold = intervalOf(frame, active.kind);
-    send(frame);
-    if (frame.t === 'op') {
-      const up = releaseOpOf(frame.op);
-      if (up) setTimeout(() => send({ t: 'op', op: up }), PRESS_HOLD_MS);
+    const frame = active.frames[++active.index];
+    if (active.section === catalog) {
+      send({ t: 'anim', kind: frame.kind, on: true, ms: frame.ms });
+    } else if (frame.t === 'op') {
+      sendOp(send, frame.op);
+    } else {
+      send(frame);
     }
-    active.current = active.i;
-    active.i += 1;
-    active.timer = setTimeout(tick, hold);
+    active.timer = setTimeout(tick, intervalOf(frame, active.kind));
     paint();
   }
 
-  function start(section) {
+  function start(section, selected) {
     stopAll();
     if (!connected()) return;
     const kind = section.dataset.kind;
-    active = { kind, section, frames: WALKS[kind](layout()), i: 0, current: -1, timer: null };
+    const frames = selected ?? (section === catalog ? catalogFrames : WALKS[kind](layout()));
+    active = { kind, section, frames, index: -1, timer: null };
     tick();
   }
 
@@ -669,17 +686,12 @@ function createRunner(card, { send, connected, layout }) {
     if (!active) return;
     clearTimeout(active.timer);
     // 动作被打断时收掉持续状态，不然熊会一直保持着上一个姿势。
-    const current = active.frames[active.current];
-    if (active.kind === 'anims' && current && PERSISTENT_ANIMS.has(current.kind)) {
+    const current = active.frames[active.index];
+    if (active.section === catalog || (active.kind === 'anims' && current && PERSISTENT_ANIMS.has(current.kind))) {
       send({ t: 'animOff' });
     }
     active = null;
     paint();
-  }
-
-  /** 手动点了一个按钮：跑步器要是在跑，先停掉，不然帧会叠加。 */
-  function interrupt() {
-    if (active) stopAll();
   }
 
   for (const section of groups) {
@@ -694,7 +706,7 @@ function createRunner(card, { send, connected, layout }) {
     });
   }
 
-  return { stopAll, paint, interrupt };
+  return { start, stopAll, paint, setCatalog };
 }
 
 /** 把一帧说成人话：op 帧去掉"按 "前缀，anim 帧用中文名。 */
@@ -708,5 +720,5 @@ function describe(frame) {
     const text = frame.op.replace(/^按 /, '');
     return /^Key[A-Z]$/.test(text) ? '按键 ' + text.slice(3) : text;
   }
-  return ANIM_LABELS.get(frame.kind) || frame.kind;
+  return frame.label || ANIM_LABELS.get(frame.kind) || frame.kind;
 }

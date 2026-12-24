@@ -8,7 +8,7 @@
  * 不碰连接生命周期。
  */
 
-const { IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHello } = require('./protocol');
+const { IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseActionCatalog, parseHello } = require('./protocol');
 const {
   broadcast, join, leave, noteEvent, rooms, send, sendTo, snapshot: roomSnapshot,
 } = require('./rooms');
@@ -46,12 +46,14 @@ function dropStoredAnim(member) {
   } catch { /* 坏帧当没有 */ }
 }
 
+const isAway = kind => kind === 'cellExperiment' || kind === 'sleep';
+
 /** 握手后的帧处理器。参数是 (member, frame)，member 已在房间里。 */
 const HANDLERS = {
   // 配列必须转过去 —— 对方窗口要按**我的**配列画键盘，否则我按下的键
   // 在对方画面上会落在错误的位置（104 的第 1 个数字键 vs 87 的）。
   state(member, frame) {
-    const { character, keyboardLayout, hat, selection, headphones, music, preferences, forward } = applyState(frame, member);
+    const { character, keyboardLayout, hat, selection, headphones, music, preferences, anim, forward } = applyState(frame, member);
     // 只记变化：握手那条不算「切换」。
     if (member.character !== character) noteEvent(member, 'state', `换成了${character}`);
     if (member.keyboardLayout !== keyboardLayout) noteEvent(member, 'state', `配列换成${keyboardLayout}`);
@@ -67,6 +69,10 @@ const HANDLERS = {
     member.music = music;
     member.preferences = preferences;
     member.state = forward;
+    // 重连时只有状态快照，按已播放时间恢复长动作的起点。
+    if (anim?.on && isAway(anim.kind) && anim.ms == null) {
+      member.idle = { kind: anim.kind, at: Date.now() - (anim.elapsed ?? 0) };
+    }
     broadcast(member.room, member.connId, forward);
   },
 
@@ -93,7 +99,7 @@ const HANDLERS = {
       return;
     }
     const label = Object.hasOwn(IDLE_TEXT, kind) ? IDLE_TEXT[kind] : '';
-    // ms 只在手动触发的长动作上出现。原样透传 —— 由两端自己决定怎么用，
+    // 有截止时间的动作可以带 ms。原样透传 —— 由两端自己决定怎么用，
     // 中继不该替它们判断时长。
     const ms = Number.isFinite(Number(frame.ms)) && Number(frame.ms) > 0
       ? Math.min(Math.round(Number(frame.ms)), 60_000)
@@ -213,18 +219,24 @@ function attach(socket, { onChange, onWatch, onFrames, onInputStats, readNotes, 
       send(member, JSON.stringify({ t: 'peer', ...viewOf(other) }));
       let stateCarriesAnim = false;
       if (other.state) {
-        send(member, other.state);
+        let wire = other.state;
         // 桌面客户端的 state 里已经带 anim 了，别补第二遍（会打断正在演的动作）。
         try {
-          stateCarriesAnim = Boolean(JSON.parse(other.state).anim);
+          const saved = JSON.parse(wire);
+          stateCarriesAnim = Boolean(saved.anim);
+          if (saved.anim?.on && isAway(saved.anim.kind) && saved.anim.ms == null && other.idle?.kind === saved.anim.kind) {
+            saved.anim.elapsed = Math.max(0, Date.now() - other.idle.at);
+            wire = JSON.stringify(saved);
+          }
         } catch { /* 坏帧就当没有 */ }
+        send(member, wire);
       }
       if (other.lastAnim && !stateCarriesAnim) {
         // 手动动作带 ms：补的是**剩余时长**，不是原始时长，
         // 否则中途进来的人会看到一个已经演完却还在演的动作。
         // elapsed 一起带上：接收端照它对齐姿态进度（叠叠乐的转头不会从头重播）。
         const { kind, ms, at } = other.lastAnim;
-        const elapsed = ms ? Math.max(0, Date.now() - at) : null;
+        const elapsed = ms || isAway(kind) ? Math.max(0, Date.now() - at) : null;
         const remaining = ms ? Math.max(0, ms - elapsed) : null;
         send(member, JSON.stringify({ t: 'peerAnim', id: other.id, kind, on: true, ms: remaining, elapsed }));
       }
@@ -275,6 +287,12 @@ function attach(socket, { onChange, onWatch, onFrames, onInputStats, readNotes, 
     // （房间只决定协不协同；在线状态本身由 rooms.js 的 online 表统计。）
     if (!member.room) return;
 
+    // 目录只供本房间工作台使用，不广播给桌宠或镜像。
+    if (frame.t === 'actionCatalog') {
+      member.actions = parseActionCatalog(frame.actions);
+      onChange();
+      return;
+    }
     if (!Object.hasOwn(HANDLERS, frame.t)) return;
     const handler = HANDLERS[frame.t];
     // 收件人 ID 必须完整匹配。截断会误投给同前缀成员，空串也不能当广播。

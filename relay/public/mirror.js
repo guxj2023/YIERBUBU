@@ -7,7 +7,7 @@
 import { escapeHtml, sharecode, socketUrl } from './shared.js';
 import { createPeer, mirrorPanel, mirrorSourcePanel } from './peerCard.js';
 
-export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refreshGlobal }) {
+export function createMirrorBot({ list, room, seq }) {
   const peer = createPeer({
     kind: 'mirror',
     list,
@@ -25,9 +25,6 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
   // 没选人不能加入 —— 不知道跟谁，加了也是个空壳。
   peer.q('.join').disabled = true;
   peer.q('.bot-avatar').textContent = '镜';
-  onCreate?.(peer);
-  onCount?.();
-  bots.set(id, peer);
 
   const q = peer.q;
   const bot = { source: '', room: '' };
@@ -37,8 +34,6 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
   let forwarded = 0;
 
   peer.onToggle = (on) => {
-    refreshGlobal();
-    onCount?.();
     if (!on) {
       watch?.close();
       watch = null;
@@ -60,12 +55,6 @@ export function createMirrorBot({ list, room, bots, seq, onCreate, onCount, refr
   peer.onReconnect = () => {
     watch?.close();
     watch = null;
-  };
-  peer.onRemove = () => {
-    // watch 由 onToggle(false) 清 —— dispose 会先 disconnect 再走到这里。
-    bots.delete(id);
-    onCount?.();
-    refreshGlobal();
   };
 
   async function refreshSources() {

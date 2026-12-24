@@ -148,3 +148,24 @@ test('推送更新帧：广播给所有在线客户端（含未加入房间）�
     assert.equal(update?.version, '0.4.2');
   }
 });
+
+for (const kind of ['cellExperiment', 'sleep']) {
+  test(`${kind} 中重连后，晚进房的好友收到当前进度，结束后不再补发`, t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const room = freshRoom();
+    function join(id) {
+      const socket = connect();
+      socket.emit({ t: 'hello', room, id, nickname: id, character: '一二', keyboardLayout: '87' });
+      return socket;
+    }
+    const alice = join('alice');
+    alice.emit({ ...baseState, anim: { kind, on: true, ms: null, elapsed: 500000 } });
+    now += 30000;
+    const frames = join('bob').frames();
+    assert.equal(frames.find(f => f.t === 'peerState' && f.id === 'alice').anim.elapsed, 530000);
+    assert.ok(!frames.some(f => f.t === 'peerAnim' && f.id === 'alice'));
+    alice.emit({ t: 'anim', kind, on: false });
+    assert.ok(!join('carol').frames().some(f => f.anim || f.t === 'peerAnim'));
+  });
+}

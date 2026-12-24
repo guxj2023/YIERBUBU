@@ -92,6 +92,7 @@ const IDLE_TEXT = {
   cheekRub: '在揉脸',
   whistle: '在吹口哨',
   nosePick: '在抠鼻子',
+  cellExperiment: '在做实验',
   sleep: '趴着睡',
   stretch: '在伸懒腰',
   headStack: '在玩叠叠乐',
@@ -223,7 +224,7 @@ function applyState(frame, member) {
       out.anim.elapsed = Math.max(0, Math.min(86400000, frame.anim.elapsed));
     }
   }
-  return { character, keyboardLayout, hat, selection, headphones, music, preferences, forward: JSON.stringify(out) };
+  return { character, keyboardLayout, hat, selection, headphones, music, preferences, anim: out.anim, forward: JSON.stringify(out) };
 }
 
 /** touch 的坐标限制在 ±200，超出或非数字一律记 0。 */
@@ -231,6 +232,20 @@ function clampCoordinate(value) {
   return Number.isFinite(value) ? Math.max(-200, Math.min(200, value)) : 0;
 }
 
+// 只收展示所需字段。已内置的按钮仍用服务端文案和演示时长。
+function parseActionCatalog(actions) {
+  const result = new Map();
+  if (!Array.isArray(actions)) return result;
+  for (const item of actions.slice(0, 64)) {
+    if (!isActionId(item?.kind) || Object.hasOwn(IDLE_TEXT, item.kind)) continue;
+    const label = typeof item.label === 'string' ? item.label.trim().replace(/^正在/, '').slice(0, 32) : '';
+    if (!label || !Number.isInteger(item.ms) || item.ms < 100 || item.ms > 60000) continue;
+    result.set(item.kind, { kind: item.kind, label, ms: item.ms });
+  }
+  return result;
+}
+
 module.exports = {
+  parseActionCatalog,
   IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parsePreferences, parseSelection,
 };

@@ -172,8 +172,15 @@ function noteEvent(member, kind, text) {
 function snapshot(startedAt, version, notes = {}) {
   const list = [];
   for (const [name, members] of rooms) {
+    const actions = new Map();
+    for (const member of members.values()) {
+      for (const [kind, action] of member.actions || []) {
+        if (actions.size < 64 && !actions.has(kind)) actions.set(kind, action);
+      }
+    }
     list.push({
       room: name,
+      actions: [...actions.values()],
       members: [...members.values()].map((m) => ({
         id: m.id,
         nickname: m.nickname,

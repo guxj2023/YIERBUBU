@@ -281,7 +281,7 @@ export function createPeer({ kind, list, room, extraHtml, prefix, seq, extraClas
   return peer;
 }
 
-/** 测试员加入后的四组按钮。 */
+/** 测试员加入后的测试按钮。 */
 export function testerPanels(keyOps, mouseOps, gestures, anims) {
   const button = (attr, value, label, cls = '') =>
     '<button ' + (cls ? 'class="' + cls + '" ' : '') + 'data-' + attr + '="' + value + '">' + label + '</button>';
@@ -291,6 +291,7 @@ export function testerPanels(keyOps, mouseOps, gestures, anims) {
     groupHtml('手势', gestures.map(([label, kind, target]) =>
       '<button data-gesture="' + kind + '" data-gesture-target="' + target + '">' + label + '</button>').join(''), 'gestures') +
     groupHtml('动作', anims.map(([label, kind]) => button('anim', kind, label)).join(''), 'anims') +
+    groupHtml('客户端动作', '', 'catalog') +
     '<button class="leave quiet wide">退出房间</button>'
   );
 }

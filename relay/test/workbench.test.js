@@ -217,6 +217,59 @@ test('事件刷新不打断备注点击或输入，输入法确认不提交', { 
   assert(await evaluate('!document.getElementById("note-modal").hidden && input.value === "还在编辑"'));
 });
 
+test('测试员按房间发现新动作，点播、遍历和离开时同步更新', { timeout: 30000 }, async t => {
+  const browser = await openBrowser(t);
+  if (!browser) return;
+  const { send, evaluate, waitFor } = browser;
+  const token = 'only-for-test';
+  const { base } = await startRelay(t, token);
+  const client = await joinClient(t, base, '动作测试');
+  const frames = [];
+  client.on('message', raw => {
+    const frame = JSON.parse(raw);
+    if (frame.t === 'peerAnim' && frame.kind !== 'entrance') frames.push([frame.kind, frame.on, frame.ms]);
+  });
+  await send('Page.navigate', { url: base + '/?admin=' + token });
+  await waitFor('!!document.querySelector("[data-add=bot]")');
+  await evaluate('document.querySelector("[data-add=bot]").click(); document.querySelector(".bot .join").click()');
+  await waitFor('!!document.querySelector(".bot.live")');
+  await evaluate('const panel = document.querySelector("[data-kind=catalog]")');
+  assert(await evaluate('panel.hidden'));
+  const other = await joinClient(t, base, '其他房间', 'other');
+  other.send(JSON.stringify({ t: 'actionCatalog', actions: [{ kind: 'other', label: '其他动作', ms: 200 }] }));
+  client.send(JSON.stringify({ t: 'actionCatalog', actions: [
+    { kind: 'futureAction', label: '正在挥手', ms: 350 },
+    { kind: 'nextAction', label: '<b>眨眼</b>', ms: 300 },
+    { kind: 'tea', label: '重复', ms: 200 },
+    { kind: 'bad id', label: '非法', ms: 300 },
+    { kind: 'outOfRange', label: '超时', ms: 90000 },
+  ] }));
+  await waitFor('!panel.hidden && panel.querySelectorAll("[data-action]").length === 2');
+  assert.deepEqual(await evaluate('Array.from(panel.querySelectorAll("[data-action]"), b => b.textContent)'), ['挥手', '<b>眨眼</b>']);
+  await evaluate('panel.querySelector("[data-action=futureAction]").click()');
+  await waitFor('!panel.classList.contains("running")');
+  await evaluate('panel.querySelector(".run-start").click(); panel.querySelector(".run-pause").click()');
+  assert.equal(await evaluate('panel.querySelector(".run-count").textContent'), '1 / 2 · 已暂停');
+  await evaluate('panel.querySelector(".run-pause").click()');
+  await waitFor('!panel.classList.contains("running")');
+  for (let n = 0; n < 50 && frames.length < 5; n++) await wait(40);
+  assert.deepEqual(frames.filter(([, on]) => on), [
+    ['futureAction', true, 350], ['futureAction', true, 350], ['nextAction', true, 300],
+  ]);
+  assert.equal(frames.at(-1)[1], false);
+  // 离开动作没有客户端截止时间，单独点播也必须能停止。
+  for (const kind of ['cellExperiment', 'sleep']) {
+    await evaluate(`document.querySelector('[data-anim="${kind}"]').click()`);
+    await waitFor('document.querySelector("[data-kind=anims]").classList.contains("running")');
+    await evaluate('document.querySelector("[data-kind=anims] .run-stop").click()');
+    for (let n = 0; n < 50 && frames.at(-1)?.[0] !== kind; n++) await wait(40);
+    for (let n = 0; n < 50 && frames.at(-1)?.[1]; n++) await wait(40);
+    assert.deepEqual(frames.slice(-2).map(([id, on]) => [id, on]), [[kind, true], [kind, false]]);
+  }
+  client.close();
+  await waitFor('panel.hidden && !panel.querySelector("[data-action]")');
+});
+
 test('两个工作台的首个测试员能同时在线，不会相互顶掉', { timeout: 30000 }, async t => {
   const first = await openBrowser(t);
   if (!first) return;
@@ -306,7 +359,17 @@ test('工作台按实时成员收起空房，保留本页正在配置的测试�
   await evaluate('document.querySelector("[data-add=mirror]").click()');
   await join('');
   await expectRooms([['手动', 0], [lobby, 1]]);
+  const botCount = () => evaluate('document.getElementById("s-bots").textContent');
+  assert.equal(await botCount(), '1');
+  const secondRoom = await joinClient(t, base, '第二间', 'second-room-client');
+  await waitFor('document.querySelectorAll("[data-add=bot]").length === 2');
+  await evaluate('document.querySelectorAll("[data-add=bot]")[1].click()');
+  assert.equal(await botCount(), '2');
+  await evaluate('document.querySelectorAll(".room-remove")[1].click()');
+  assert.equal(await botCount(), '1');
+  secondRoom.close();
   await evaluate('document.querySelector(".mirror .remove").click()');
+  assert.equal(await botCount(), '0');
   await expectRooms([[lobby, 1]]);
   const remote = await joinClient(t, base, '远端测试', 'bot-remote');
   await waitFor('!!document.querySelector(".room-block-bots .member-nick")');
