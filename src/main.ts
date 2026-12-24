@@ -25,7 +25,9 @@ import { fishingFrameMs } from './fishing';
 import { fishingEnterMs, fishingHandoff } from './fishingChairMotion';
 import { mix, smoothStep } from './drawUtils';
 import { drawHat, hatEdgeY, hatMatrix, isHat, type HatId } from './hat';
-import { sendAnim, sendIdle, sendTouch, onPeerTouch, type AnimPayload, type TouchPayload } from './companion/touchRelay';
+import { createPeerBridge } from './companion/peerBridge';
+import { readPeerHeadphones, type PeerHeadphones } from './companion/peerHeadphones';
+import { sendAnim, sendIdle, sendTouch, onPeerTouch, type AnimPayload } from './companion/touchRelay';
 import { PeerState } from './companion/peerState';
 import {
   bobaDurationMs, deepSleepIdleMs, deskIdleEnterMs, deskIdleExitPoseAt, deskIdleFrameMs, deskIdlePoseAt, idleDelayMs,
@@ -60,8 +62,7 @@ import {
   restReminderResponseMs, restReminderSceneOffset, restReminderTitleFrameMs,
 } from './restReminder';
 import {
-  BUILTIN_AIRPODS_MAX_ID, BUILTIN_HAT_ID, accessoryStorageKey, headphonePreference, isHeadphoneModel,
-  resolveHeadphoneColor, type HeadphoneModel, type OverEarColor, type SavedAccessoryState,
+  BUILTIN_HAT_ID, accessoryStorageKey, headphonePreference, type SavedAccessoryState,
 } from './accessories';
 import { aiAnimations, isAiAction, isTeamAction, resolveAiAction, type AiAction } from './aiMotion';
 import { actionRequiresHeadphonesOff, HeadphoneController } from './headphoneState';
@@ -356,31 +357,11 @@ async function startBearScene(
   const restButton = document.querySelector<HTMLButtonElement>('#rest-reminder-acknowledge')!;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   positionRestReminderButton(restButton);
-  let peerReady = false;
-  const peerQueue: Array<() => void> = [];
-  const runPeer = (task: () => void): void => {
-    if (peerReady) task();
-    else peerQueue.push(task);
-  };
-  if (peerMode) {
-    // 真实角色/配列/帽子要等第一条 state 帧，先别露出默认角色。
+  const bridge = peerMode ? createPeerBridge() : null;
+  if (bridge) {
     canvas.style.visibility = 'hidden';
+    Object.assign(window, { __peer: bridge.api });
   }
-  const peerApi = {
-    onPrefs: (payload: PetPreferences) => runPeer(() => applyPeerPrefs(payload)),
-    onState: (payload: Record<string, unknown>) => runPeer(() => peerState.onState(payload)),
-    onAnim: (payload: AnimPayload) => runPeer(() => peerState.onAnim(payload)),
-    onIdle: (payload: { elapsedMs?: number | null }) => runPeer(() => peerState.onIdle(payload?.elapsedMs ?? null)),
-    onTouch: (payload: TouchPayload) => {
-      if (payload?.target !== 'self') return;
-      runPeer(() => setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', Number(payload.x) || 0, Number(payload.y) || 0, Boolean(payload.on)));
-    },
-    onOp: (payload: { op?: string }) => runPeer(() => applyPeerOp(String(payload?.op ?? ''))),
-    playTouchFromMenu: (kind: string) => runPeer(() => playTouchFromMenu(
-      kind === 'pinch' ? 'pinch' : kind === 'headStack' ? 'headStack' : 'rub',
-    )),
-  };
-  if (peerMode) (window as unknown as { __peer?: unknown }).__peer = peerApi;
   const canvasProjections: CanvasKeyProjection[] = [];
   let inputEnabled = true;
   let lowPowerMode = false;
@@ -3354,22 +3335,6 @@ async function startBearScene(
     updateSceneLabel();
   }
 
-  interface PeerHeadphones {
-    on: boolean;
-    model: HeadphoneModel;
-    color: OverEarColor | null;
-  }
-
-  function readPeerHeadphones(payload: Record<string, unknown>): PeerHeadphones | null {
-    const raw = payload.headphones;
-    if (!raw || typeof raw !== 'object') return null;
-    const record = raw as { on?: unknown; color?: unknown; model?: unknown };
-    if (typeof record.on !== 'boolean') return null;
-    // 旧客户端不带 model：按默认的 BearPods Max 处理，配色仍按 Max 的白名单校验。
-    const model = isHeadphoneModel(record.model) ? record.model : BUILTIN_AIRPODS_MAX_ID;
-    return { on: record.on, model, color: resolveHeadphoneColor(model, record.color) };
-  }
-
   /**
    * 对端耳机状态：首帧直接到位（和角色/帽子一样不播过渡）；
    * 之后变化按本机时钟播戴/摘过渡，和主窗的节奏一致。
@@ -3753,44 +3718,6 @@ async function startBearScene(
     scheduleMotion();
   }
 
-  function peerMouseButton(name: string): MouseButton | null {
-    return name === '左键' ? 'left' : name === '右键' ? 'right' : name === '中键' ? 'middle' : null;
-  }
-
-  function applyPeerOp(op: string): void {
-    recordActivity();
-    // 松开帧不受手动动作/退场影响：先把按住状态收掉，否则手会一直按着。
-    if (op.startsWith('松开 ')) {
-      release(`peer:按 ${op.slice(3)}`);
-      return;
-    }
-    if (op.startsWith('松开')) {
-      const released = peerMouseButton(op.slice(2));
-      if (released) setMouseButton(released, false);
-      return;
-    }
-    if (interactionMode() !== 'normal') return;
-    if (op.startsWith('移动鼠标')) {
-      const match = /([+-]\d+),([+-]\d+)/.exec(op);
-      if (match) moveMouse(Number(match[1]), Number(match[2]));
-      return;
-    }
-    if (op.startsWith('按下')) {
-      const pressed = peerMouseButton(op.slice(2));
-      if (pressed) setMouseButton(pressed, true);
-      return;
-    }
-    if (op === '滚轮') {
-      scrollWheel();
-      return;
-    }
-    if (!op.startsWith('按 ')) return;
-    const code = op.slice(2);
-    const key = keyForCode(code, workstation.keyboardLayout);
-    if (!key) return;
-    hold(`peer:按 ${code}`, key);
-  }
-
   function playTouchFromMenu(kind: 'rub' | 'pinch' | 'headStack'): void {
     if (exitStartedAt !== null) return;
     if (kind === 'headStack') {
@@ -3984,7 +3911,19 @@ async function startBearScene(
     scheduleMotion();
   }
   updateIdleScene();
-  peerReady = true;
-  for (const task of peerQueue.splice(0)) task();
+  bridge?.ready({
+    prefs: applyPeerPrefs,
+    state: frame => peerState.onState(frame),
+    anim: frame => peerState.onAnim(frame),
+    idle: elapsed => peerState.onIdle(elapsed),
+    touch: setRemoteTouch,
+    menu: playTouchFromMenu,
+    recordActivity, release, moveMouse, setMouseButton, scrollWheel,
+    canPress: () => interactionMode() === 'normal',
+    press(source, code) {
+      const key = keyForCode(code, workstation.keyboardLayout);
+      if (key) hold(source, key);
+    },
+  });
   if (peerMode && peerId) await peerState.restore(peerId);
 }
