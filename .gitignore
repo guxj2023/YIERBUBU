@@ -11,3 +11,12 @@
 /dmg/
 /.workbuddy-ai/
 .DS_Store
+
+# Only the encrypted signing archive and documentation belong in Git.
+/signing/*
+!/signing/README.md
+!/signing/keys.tar.age
+yierbubu-fork.key
+yierbubu-dev.p12
+yierbubu-dev.p12.pass
+yierbubu-dev.b64
