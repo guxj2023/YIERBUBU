@@ -7,7 +7,7 @@
   </p>
 
   <p>
-    <img src="https://img.shields.io/badge/Version-v0.2.0-f28ba6?style=flat-square" alt="Version v0.2.0" />
+    <img src="https://img.shields.io/badge/Version-v0.5.0-f28ba6?style=flat-square" alt="Version v0.5.0" />
     <img src="https://img.shields.io/badge/Tauri-v2%20%2B%20Rust-c98660?style=flat-square&logo=tauri&logoColor=fff" alt="Tauri v2 + Rust" />
     <img src="https://img.shields.io/badge/Frontend-TypeScript%20%2B%20Canvas%202D-583a2e?style=flat-square&logo=typescript&logoColor=fff" alt="TypeScript + Canvas 2D" />
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%2010%2F11%20%7C%20Ubuntu%20Xorg%20%7C%20Web%20%E9%A2%84%E8%A7%88-818cf8?style=flat-square" alt="Platform macOS, Windows, Ubuntu Xorg & Web" />
@@ -219,10 +219,11 @@
     <td width="50%" valign="top">
       <strong>🎛️ 独立设置窗口（右键角色 →「设置…」）</strong>
       <ul>
-        <li><strong>角色与外观</strong>：实时交接切换「一二 / 布布」或外置角色包；支持 <code>25%–150%</code> 无级缩放与 <code>10%–100%</code> 透明度调节（鼠标穿透时悬停自动淡化至最高 <code>50%</code>）</li>
+        <li><strong>角色与配饰</strong>：导入、切换、卸载外置角色包并配置其自定义配饰；内置角色的帽子、耳机（型号与配色）、尺寸（<code>25%–150%</code> 预设档）与透明度（<code>10%–100%</code> 预设档，鼠标穿透时悬停自动淡化至最高 <code>50%</code>）以及陪伴房间（在菜单里输入房间号与昵称直接加入，输入自动记忆、可勾选下次启动自动加入；新装默认只在线、不自动进任何房间）都在桌宠右键菜单里调整；设置页「版本与更新」里可一键复制中继下载页链接或直接打开下载页，把桌宠推荐给朋友</li>
         <li><strong>窗口与启动</strong>：一键开关始终置顶、开机自启动；macOS 支持「在全屏应用上方显示」，Windows 支持以管理员身份运行与自启的<strong>游戏模式</strong></li>
         <li><strong>键鼠与交互</strong>：开关 3D 按键投影（默认关闭），自定义 <code>87 / 98 / 104 / 108</code> 键布局与键鼠正反方向</li>
         <li><strong>休息提醒</strong>：自定义提醒间隔与触发条件</li>
+        <li><strong>使用统计</strong>　查看今日按键、点击、滚轮次数和估算的鼠标移动距离。</li>
         <li><strong>版本与更新</strong>：支持手动或启动自动检查更新（优先 GitCode，回退 GitHub），确认后安装；自建发布见 <a href="docs/release-guide.md">三平台发版指南</a></li>
       </ul>
     </td>
@@ -240,7 +241,13 @@
 </table>
 
 > [!NOTE]
-> **本地隐私与配置持久化**：其他窗口获得焦点时，所有键盘与鼠标输入仍由前台应用正常接收，桌宠仅在本机内存中使用动作事件驱动画面动画，不记录也不上传任何输入内容。所有偏好设置与窗口坐标自动保存在：
+> **使用统计与联机同步**　统计数据保存在与 `desktop.json` 同目录的 `stats.json`，最多保留 400 个有记录的日期。文件只包含每日汇总、各键位次数和每小时按键总数，不保存输入文本、按键顺序或鼠标轨迹。各键位和每小时的明细只保存在本机。
+>
+> 连接中继后，即使没有加入房间，桌宠也会同步本地日期和当天四项累计值，供管理员查看键鼠日榜。首次连接和重连时发送一次，之后每 15 秒检查变化。中继按 `companion.json` 中的 ID 归账。其他桌宠收不到这些汇总。
+>
+> 加入陪伴房间时，桌宠还会通过中继同步实时键鼠动作，包括物理键码。退出房间后，实时动作同步停止，每日汇总仍会同步。
+>
+> **配置文件**　桌宠偏好与窗口坐标保存在以下位置。
 > - Windows：`%APPDATA%\local.yierbubu.app\desktop.json`
 > - macOS：`~/Library/Application Support/local.yierbubu.desktop/desktop.json`
 > - Linux：`~/.config/local.yierbubu.app/desktop.json`（支持 `XDG_CONFIG_HOME`）

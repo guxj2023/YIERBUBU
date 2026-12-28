@@ -1,0 +1,66 @@
+#stats {
+  container-type: inline-size;
+}
+
+.stats-today {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 10px 0;
+  padding: 12px 0;
+  border-radius: 10px;
+  background: #f8efe8;
+  text-align: center;
+}
+
+.stats-today .stat {
+  display: grid;
+  align-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 3px;
+}
+
+.stats-today .stat + .stat {
+  border-left: 1px solid #e8d8cc;
+}
+
+.stats-today output {
+  color: #583629;
+  font-size: clamp(17px, 5.2cqi, 20px);
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.stats-today span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  color: #765344;
+  font-size: 12px;
+}
+
+.stats-today svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.75;
+}
+
+@container (max-width: 328px) {
+  .stats-today {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 20px;
+  }
+  .stats-today .stat:nth-child(odd) { border-left: none; }
+}
+
+#stats-error {
+  color: #9c322e;
+  font-size: 13px;
+}
