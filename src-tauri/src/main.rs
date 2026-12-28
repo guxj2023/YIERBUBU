@@ -2,6 +2,7 @@
 
 use tauri::Manager;
 
+mod action_catalog;
 mod ai;
 mod atomic_file;
 mod character_packs;
@@ -18,6 +19,13 @@ mod music;
 mod windows_autostart;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod pet_input;
+// 陪伴模式的传输层是纯网络逻辑，三个平台都能编译。
+mod net;
+// 对端窗口的建/排/关，和整组拖拽。
+mod peer_windows;
+mod hat;
+mod group_drag;
+mod share;
 mod updater;
 
 fn main() {
@@ -72,9 +80,12 @@ fn main() {
     let builder = builder.device_event_filter(tauri::DeviceEventFilter::Always);
 
     let build = builder
+        .manage(action_catalog::ActionCatalog::default())
         .setup(|app| {
             #[cfg(windows)]
             game_mode::log_startup("desktop setup", "begin");
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::setup(app.handle());
             let result = desktop::setup(app);
             #[cfg(windows)]
             {
@@ -105,6 +116,8 @@ fn main() {
             desktop::open_pet_settings,
             desktop::open_pet_menu,
             desktop::set_pet_team_active,
+            share::copy_text,
+            share::open_download_page,
             desktop::start_pet_dragging,
             updater::check_for_updates,
             updater::get_update_state,
@@ -116,14 +129,32 @@ fn main() {
             linux_presentation::present_pet_frame,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             music::set_music_monitor,
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::get_input_stats,
             #[cfg(windows)]
             game_mode::restart_in_game_mode,
+            // 陪伴模式的命令是纯网络逻辑，三个平台都注册 —— net::setup 本来也
+            // 所有平台都会起，设置页「房间」区块在 Linux 上同样能用到。
+            net::commands::get_companion,
+            net::input_report::set_gesture_active,
+            net::commands::join_companion,
+            net::commands::leave_companion,
+            net::commands::set_companion_auto_join,
+            net::commands::save_companion_draft,
+            net::commands::send_companion_touch,
+            net::commands::send_companion_anim,
+            net::commands::set_companion_idle,
+            net::commands::set_companion_headphones,
+            net::commands::set_companion_music,
+            desktop::register_pet_actions,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::fit_pet_menu,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::close_pet_menu,
+            #[cfg(any(windows, target_os = "macos"))]
+            desktop::apply_pet_menu_action,
             #[cfg(target_os = "macos")]
             desktop::set_macos_input,
         ])
@@ -156,6 +187,9 @@ fn main() {
                     }
                     tauri::WindowEvent::Moved(position) => {
                         desktop::remember_position(window.app_handle(), *position);
+                        // Moved 在拖动中每像素触发一次，每次都重排对方窗口会卡成幻灯片。
+                        // 记下"要重排"，真正做的事交给一个 16ms 的合并定时器。
+                        peer_windows::request_peer_relayout(window.app_handle());
                     }
                     tauri::WindowEvent::CloseRequested { .. } => window.app_handle().exit(0),
                     _ => {}
@@ -230,6 +264,8 @@ fn main() {
             if let Some(input) = app.try_state::<pet_input::linux::PetInput>() {
                 input.stop();
             }
+            #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+            pet_input::stats::flush(app);
             desktop::flush_settings(app);
         }
     });

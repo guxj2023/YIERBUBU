@@ -543,7 +543,15 @@ pub fn load_character_pack(
     desktop: State<'_, Desktop>,
     pack_id: String,
 ) -> Result<ValidatedPackPayload, PackError> {
-    require_window_label(&window, &["main"])?;
+    // 对方窗口也要能加载角色包来显示对端的自定义角色。
+    let label = window.label();
+    if label != "main" && !label.starts_with("peer-") {
+        return Err(PackError::single(
+            "ERR_UNAUTHORIZED_WINDOW",
+            "window",
+            format!("Window \"{label}\" is not permitted to invoke this command"),
+        ));
+    }
     desktop.pack_store.load_pack_data(&pack_id)
 }
 
@@ -633,6 +641,8 @@ pub fn set_character_selection(
         request_seq,
     };
     let _ = app.emit("pet-character-selection", snapshot.clone());
+    // 换角色（包括外部角色包）要立刻广播给房间里的对端。
+    crate::net::broadcast_state(&app);
     Ok(snapshot)
 }
 

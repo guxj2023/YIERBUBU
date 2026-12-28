@@ -10,10 +10,16 @@ mod visibility;
 #[cfg(windows)]
 mod windows_topmost;
 
+use self::settings::{effective_saved_selection, headphone_preference, KeyboardLayout};
+#[cfg(target_os = "linux")]
+use self::tray_menu::rebuild_linux_context_menu;
+use crate::action_catalog::{ActionCatalog, PetAction};
+use crate::character_packs::CharacterSelection;
 use std::{
     sync::{Mutex, MutexGuard},
     time::{Duration, Instant},
 };
+use tauri::State;
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use std::sync::{
@@ -31,7 +37,7 @@ use tauri::{
 pub use self::preferences::*;
 pub use self::selection::*;
 use self::tray_menu::{click_through_label, handle_menu_event, setup_tray, TrayItems};
-pub use self::tray_menu::{run_menu_action, MenuAction};
+pub use self::tray_menu::{run_menu_action, MenuAction, TouchKind};
 #[cfg(target_os = "linux")]
 use self::tray_menu::{setup_context_menu, ContextMenu};
 use self::visibility::{set_visible, sync_pass_through_hover};
@@ -61,6 +67,25 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InputMode {
+    Off,
+    StatsOnly,
+    Interactive,
+}
+
+impl InputMode {
+    fn resolve(visible: bool, paused: bool, settings_focused: bool) -> Self {
+        if !visible || paused {
+            Self::Off
+        } else if settings_focused {
+            Self::StatsOnly
+        } else {
+            Self::Interactive
+        }
+    }
+}
+
 pub struct Desktop {
     file: Mutex<SettingsFile>,
     pack_store: CharacterPackStore,
@@ -69,6 +94,8 @@ pub struct Desktop {
     pending_selection: Mutex<Option<CharacterActivationRequest>>,
     activating_selection: Mutex<Option<(CharacterActivationRequest, Instant)>>,
     selection_fallback_reason: Mutex<Option<String>>,
+    /// 对方窗口右键时记下「给谁的」，菜单据此只显示互动项。
+    pet_menu_peer: Mutex<Option<String>>,
     exit_notify: std::sync::Arc<tokio::sync::Notify>,
     base_size: LogicalSize<f64>,
     settings_window: Mutex<()>,
@@ -118,10 +145,17 @@ impl Desktop {
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    pub(crate) fn input_mode(&self) -> InputMode {
+        InputMode::resolve(
+            self.visible.load(Ordering::Relaxed),
+            self.paused.load(Ordering::Relaxed),
+            self.settings_focused.load(Ordering::Relaxed),
+        )
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub fn input_enabled(&self) -> bool {
-        self.visible.load(Ordering::Relaxed)
-            && !self.paused.load(Ordering::Relaxed)
-            && !self.settings_focused.load(Ordering::Relaxed)
+        self.input_mode() == InputMode::Interactive
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -161,6 +195,67 @@ impl Desktop {
         }
         Ok(())
     }
+
+    pub fn current_character(&self) -> Character {
+        lock_unpoisoned(&self.file).saved.preferences.character
+    }
+
+    /// 当前角色选择（可能是外部角色包）。
+    pub fn current_selection(&self) -> CharacterSelection {
+        let file = lock_unpoisoned(&self.file);
+        effective_saved_selection(&file.saved)
+    }
+
+    /// 当前键盘配列，转成协议里的字符串（"87" / "98" / "104" / "108"）。
+    pub fn keyboard_layout(&self) -> String {
+        match lock_unpoisoned(&self.file)
+            .saved
+            .preferences
+            .keyboard_layout
+        {
+            KeyboardLayout::Layout87 => "87".to_owned(),
+            KeyboardLayout::Layout98 => "98".to_owned(),
+            KeyboardLayout::Layout104 => "104".to_owned(),
+            KeyboardLayout::Layout108 => "108".to_owned(),
+        }
+    }
+
+    /// 当前帽子 ID，转成协议里的字符串。
+    pub fn hat(&self) -> String {
+        lock_unpoisoned(&self.file)
+            .saved
+            .preferences
+            .effective_hat()
+            .as_str()
+            .to_owned()
+    }
+
+    /// 客户端偏好快照：随 state 上报给中继工作台展示（中继只做字段白名单裁剪）。
+    pub fn preferences_json(&self) -> Option<serde_json::Value> {
+        let file = lock_unpoisoned(&self.file);
+        serde_json::to_value(&file.saved.preferences).ok()
+    }
+
+    /// 当前耳机佩戴偏好（是否戴上 + 配色 + 型号），给陪伴协议当初始值。
+    /// 实际可见状态（待机/退场时会先摘下）由主窗耳机状态机通过
+    /// `set_companion_headphones` 上报，这里只在前端还没上报时兜底。
+    pub fn headphones(&self) -> (bool, String, String) {
+        let file = lock_unpoisoned(&self.file);
+        headphone_preference(&file.saved.preferences)
+    }
+
+    /// 给对方窗口建窗用：宽高（按本机缩放）、置顶、桌宠当前是否可见。
+    pub(crate) fn peer_window_setup(&self) -> (f64, f64, bool, bool) {
+        let file = lock_unpoisoned(&self.file);
+        let prefs = &file.saved.preferences;
+        let size = self.size(prefs.scale);
+        (
+            size.width,
+            size.height,
+            prefs.always_on_top,
+            pet_visible(self),
+        )
+    }
 }
 
 #[tauri::command]
@@ -193,7 +288,16 @@ pub fn set_pet_team_active(
 
 #[tauri::command]
 pub fn start_pet_dragging(window: WebviewWindow) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口也能拖：整组一起走，拖哪个都一样。
+    let label = window.label().to_owned();
+    if label != "main" && !label.starts_with("peer-") {
+        return Ok(());
+    }
+    // 陪伴模式先试整组拖拽（主窗 + 对方窗口一起走）。不用系统的模态拖拽：
+    // 它会霸占消息循环，对方窗口的 set_position 排队到松手才执行，
+    // 看起来就是「主窗动、别人不动」。读不到光标位置时退回下面的单窗拖拽。
+    #[cfg(any(windows, target_os = "macos"))]
+    if crate::group_drag::begin_group_drag(&window) {
         return Ok(());
     }
     #[cfg(windows)]
@@ -400,6 +504,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         pending_selection: Mutex::new(None),
         activating_selection: Mutex::new(None),
         selection_fallback_reason: Mutex::new(resolution.fallback_reason),
+        pet_menu_peer: Mutex::new(None),
         exit_notify: std::sync::Arc::new(tokio::sync::Notify::new()),
         base_size: LogicalSize::new(config.width, config.height),
         settings_window: Mutex::new(()),
@@ -581,7 +686,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     {
         let status = macos::sync(app.handle(), macos_input_paused);
-        if previous_install && version_changed && matches!(status, macos::InputStatus::NeedsPermission) {
+        if previous_install
+            && version_changed
+            && matches!(status, macos::InputStatus::NeedsPermission)
+        {
             // An ad-hoc signature can change the TCC identity on upgrade.
             let handle = app.handle().clone();
             async_runtime::spawn_blocking(move || show_settings(&handle));
@@ -589,6 +697,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Ok(position) = window.outer_position() {
         remember_position(app.handle(), position);
+    }
+    // 陪伴模式要在 Desktop 状态建好之后才能起（net::setup 会读当前角色）。
+    if let Err(error) = crate::net::setup(app.handle()) {
+        eprintln!("failed to start companion mode: {error}");
     }
     crate::updater::schedule_startup_check(app.handle());
     Ok(())
@@ -618,10 +730,9 @@ pub fn pet_needs_recovery(app: &AppHandle) -> bool {
 /// 更新安装完成后应用重启，主窗按正常启动流程恢复显示。
 pub fn hide_pet_for_forced_update(app: &AppHandle) {
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-    if let (Some(window), Some(desktop)) = (
-        app.get_webview_window("main"),
-        app.try_state::<Desktop>(),
-    ) {
+    if let (Some(window), Some(desktop)) =
+        (app.get_webview_window("main"), app.try_state::<Desktop>())
+    {
         if desktop.visible.load(Ordering::Relaxed) {
             let _ = set_visible(&window, &desktop, false);
         }
@@ -664,6 +775,8 @@ pub fn prepare_for_update_exit(app: &AppHandle) {
     if let Some(input) = app.try_state::<crate::pet_input::linux::PetInput>() {
         input.stop();
     }
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    crate::pet_input::stats::flush(app);
     flush_settings(app);
 }
 
@@ -685,5 +798,29 @@ pub fn flush_settings(app: &AppHandle) {
         #[cfg(windows)]
         windows_topmost::cancel_pending_recheck(&desktop);
         lock_unpoisoned(&desktop.file).flush_pending();
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pet_visible(_desktop: &Desktop) -> bool {
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pet_visible(desktop: &Desktop) -> bool {
+    desktop.visible.load(Ordering::Relaxed)
+}
+
+#[tauri::command]
+pub fn register_pet_actions(
+    app: AppHandle,
+    catalog: State<'_, ActionCatalog>,
+    actions: Vec<PetAction>,
+) {
+    catalog.replace(actions);
+    crate::net::publish_actions(&app);
+    #[cfg(target_os = "linux")]
+    if let Err(err) = rebuild_linux_context_menu(&app, &app.state::<Desktop>()) {
+        eprintln!("failed to refresh AI actions: {err}");
     }
 }

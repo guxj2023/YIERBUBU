@@ -16,8 +16,8 @@ use objc2_core_graphics::{
 use serde::Serialize;
 use tauri::{AppHandle, Manager};
 
-use super::{MouseButton, PetAction};
-use crate::desktop::Desktop;
+use super::{stats, MouseButton, PetAction};
+use crate::desktop::{Desktop, InputMode};
 
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
 const HID_REQUEST_LISTEN_EVENT: u32 = 1;
@@ -280,7 +280,8 @@ struct CallbackState {
 
 impl CallbackState {
     fn handle(&self, event_type: CGEventType, event: &CGEvent) {
-        if !self.app.state::<Desktop>().input_enabled() {
+        let mode = self.app.state::<Desktop>().input_mode();
+        if mode == InputMode::Off {
             self.reset_mouse();
             return;
         }
@@ -292,13 +293,15 @@ impl CallbackState {
             | CGEventType::LeftMouseDragged
             | CGEventType::RightMouseDragged
             | CGEventType::OtherMouseDragged => {
-                let (dx, dy) = self.mouse_delta.get();
-                self.mouse_delta.set((
-                    dx + CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaX)
-                        as f64,
-                    dy + CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaY)
-                        as f64,
-                ));
+                let dx = CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaX)
+                    as f64;
+                let dy = CGEvent::integer_value_field(Some(event), CGEventField::MouseEventDeltaY)
+                    as f64;
+                if mode == InputMode::Interactive && (dx != 0.0 || dy != 0.0) {
+                    crate::net::note_mouse_move(&self.app, dx, dy);
+                }
+                let (old_dx, old_dy) = self.mouse_delta.get();
+                self.mouse_delta.set((old_dx + dx, old_dy + dy));
                 let now = Instant::now();
                 if self
                     .last_mouse
@@ -310,6 +313,7 @@ impl CallbackState {
             }
             CGEventType::ScrollWheel => {
                 self.flush_mouse(Instant::now());
+                PetAction::Scroll.emit(&self.app);
             }
             CGEventType::LeftMouseDown
             | CGEventType::RightMouseDown
@@ -317,6 +321,9 @@ impl CallbackState {
                 self.flush_mouse(Instant::now());
                 if let Some(button) = mouse_button(event_type, event) {
                     PetAction::MouseButton { button, down: true }.emit(&self.app);
+                } else {
+                    // 侧键没有对应的桌宠动作，和中键一样计入其他点击。
+                    stats::record(&self.app, stats::Sample::Click(MouseButton::Middle));
                 }
             }
             CGEventType::LeftMouseUp | CGEventType::RightMouseUp | CGEventType::OtherMouseUp => {

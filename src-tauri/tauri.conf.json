@@ -24,6 +24,22 @@
       "alwaysOnTop": true,
       "acceptFirstMouse": true
     }, {
+      "label": "peer",
+      "url": "index.html",
+      "title": "对方",
+      "create": false,
+      "visible": false,
+      "focus": false,
+      "acceptFirstMouse": true,
+      "width": 336,
+      "height": 280,
+      "resizable": false,
+      "transparent": true,
+      "decorations": false,
+      "shadow": false,
+      "alwaysOnTop": true,
+      "skipTaskbar": true
+    }, {
       "label": "pet-menu",
       "url": "pet-menu.html",
       "title": "桌宠快捷菜单",
@@ -70,7 +86,7 @@
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
       "capabilities": [{
         "identifier": "desktop-pet-main",
-        "windows": ["main"],
+        "windows": ["main", "peer", "peer-*"],
         "permissions": ["core:event:allow-listen", "core:event:allow-unlisten"]
       }, {
         "identifier": "desktop-pet-dialogs",
@@ -92,6 +108,9 @@
     "active": true,
     "publisher": "YIERBUBU",
     "shortDescription": "一二和布布桌面宠物",
-    "icon": ["icons/icon.png", "icons/icon.ico"]
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ]
   }
 }

@@ -229,4 +229,14 @@ bool pet_cursor_in_window(NSWindow *window, double *out_x, double *out_y) {
         return true;
     }
     return false;
+
+}
+// 把邀请文案写进系统剪贴板（主线程调用；WebView 的 Clipboard API 在自定义协议下不稳定）。
+void pet_copy_text(const char *text) {
+    if (text == NULL) return;
+    NSString *value = [NSString stringWithUTF8String:text];
+    if (value == nil) return;
+    NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+    [pasteboard clearContents];
+    [pasteboard setString:value forType:NSPasteboardTypeString];
 }

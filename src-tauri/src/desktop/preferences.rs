@@ -1,3 +1,4 @@
+use super::settings::{builtin_hat_from_accessory, set_builtin_hat_accessory, BUILTIN_HAT_ID};
 #[cfg(target_os = "macos")]
 use crate::pet_input::macos::{self, InputStatus};
 use serde::Serialize;
@@ -74,7 +75,7 @@ pub fn get_pet_settings(
     app: AppHandle,
     desktop: State<'_, Desktop>,
 ) -> Result<PetSettings, String> {
-    if !matches!(window.label(), "main" | "settings") {
+    if !matches!(window.label(), "main" | "settings") && !window.label().starts_with("peer-") {
         return Err("窗口无权读取桌宠设置".into());
     }
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -236,7 +237,9 @@ fn save_and_emit_preferences(
     let preferences = file.saved.preferences.clone();
     drop(file);
     app.emit("pet-preferences", preferences)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    crate::net::broadcast_state(app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -249,6 +252,14 @@ pub fn set_pet_preference(
     if window.label() != "settings" {
         return Err("窗口无权修改桌宠设置".into());
     }
+    apply_preference(app, desktop, change)
+}
+
+pub(super) fn apply_preference(
+    app: AppHandle,
+    desktop: State<'_, Desktop>,
+    change: PreferenceChange,
+) -> Result<(), String> {
     let main_window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     match change {
         PreferenceChange::Character(value) => {
@@ -264,11 +275,20 @@ pub fn set_pet_preference(
                 return Ok(());
             }
             resize_window(&main_window, desktop.size(scale)).map_err(|error| error.to_string())?;
+            // 对方窗口的尺寸也是本机设置：主窗变了，旁边的也要跟着变。
+            crate::peer_windows::relayout_peers(&app);
+            // 窗口尺寸变更在部分平台上是异步生效的，立刻重排可能还读到旧尺寸，补一次。
+            let app_later = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+                crate::peer_windows::relayout_peers(&app_later);
+            });
         }
         PreferenceChange::AlwaysOnTop(value) => {
             main_window
                 .set_always_on_top(value)
                 .map_err(|error| error.to_string())?;
+            crate::peer_windows::set_peers_always_on_top(&app, value);
             #[cfg(windows)]
             {
                 desktop.always_on_top.store(value, Ordering::Relaxed);
@@ -324,13 +344,21 @@ pub fn set_pet_preference(
             if let Some(variant) = update.variant.as_ref().filter(|s| !s.is_empty()) {
                 entry.variant = Some(variant.clone());
             }
+            let hat = (selection.is_builtin() && update.accessory_id == BUILTIN_HAT_ID)
+                .then(|| builtin_hat_from_accessory(entry));
             if selection.is_builtin() && update.accessory_id == BUILTIN_AIRPODS_MAX_ID {
                 file.saved.preferences.headphones = update.enabled;
+            }
+            if let Some(hat) = hat {
+                file.saved.preferences.hat = hat;
             }
         }
         PreferenceChange::DevicesFacePet(value) => file.saved.preferences.devices_face_pet = value,
         PreferenceChange::KeyboardLayout(value) => file.saved.preferences.keyboard_layout = value,
         PreferenceChange::UpdateMode(value) => file.saved.preferences.update_mode = value,
+        PreferenceChange::Hat(value) => {
+            set_builtin_hat_accessory(&mut file.saved.preferences, value);
+        }
         PreferenceChange::RestReminder(value) => {
             if value.minutes == 0 {
                 return Err("提醒间隔至少为 1 分钟".into());
@@ -366,9 +394,17 @@ pub fn set_pet_preference(
             | PreferenceChange::Accessory(_)
             | PreferenceChange::DevicesFacePet(_)
             | PreferenceChange::KeyboardLayout(_)
+            | PreferenceChange::Hat(_)
     ) {
+        let preferences_json = serde_json::to_value(&preferences).unwrap_or_default();
         app.emit("pet-preferences", preferences)
             .map_err(|error| error.to_string())?;
+        crate::net::broadcast_peer_prefs(&app, preferences_json);
     }
-    saved.map_err(|error| error.to_string())
+    let result = saved.map_err(|error| error.to_string());
+    // 偏好变化后把最新 state（含 preferences）广播给中继工作台。
+    if result.is_ok() {
+        crate::net::broadcast_state(&app);
+    }
+    result
 }
