@@ -1,6 +1,8 @@
 import type { Character } from './bearScene';
 import type { ActionRegistry } from './characters/actions';
-import { isShortIdle, type ShortIdleKind } from './idleController';
+import type { IdleKind } from './idleActions';
+import { isAiAction } from './aiMotion';
+import { isMenuIdle, isShortIdle } from './idleController';
 
 type DeferredInteraction =
   | { type: 'member'; id: string }
@@ -81,12 +83,12 @@ export class InteractionController {
     return pending;
   }
 
-  takeBuiltin(current: Character, registry: ActionRegistry): ShortIdleKind | 'partnerHelp' | undefined {
+  takeBuiltin(current: Character, registry: ActionRegistry): IdleKind | 'partnerHelp' | undefined {
     if (this.switching(current) || this.deferred?.type !== 'action') return;
     const { id } = this.deferred;
     this.clearQueue();
     // Partner help belongs to the root menu, outside the member's short-idle registry.
     if (id === 'partnerHelp') return id;
-    if (isShortIdle(id) && registry.findMenuAction(id)) return id;
+    if (isMenuIdle(id) || (isShortIdle(id) && (isAiAction(id) || registry.findMenuAction(id)))) return id;
   }
 }
