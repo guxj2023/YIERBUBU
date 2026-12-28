@@ -10,6 +10,7 @@ import { drawEntrance } from '../../entrance';
 import { drawOverEarTransitionFrame, drawEarPodsTransitionFrame } from '../../headphones';
 import { drawFishingFrame, fishingEntryFrame, fishingFrameMs } from '../../fishing';
 import { fishingChairMotion, fishingEnterMs, fishingHandoff } from '../../fishingChairMotion';
+import { isHat, type HatId } from '../../hat';
 import type { DeskIdlePose } from '../../idleActions';
 import { stretchChairMotion } from '../../stretchMotion';
 import { COOL_DEVICE_THEME, WARM_DEVICE_THEME } from '../deviceTheme';
@@ -74,7 +75,7 @@ function headHitAreaToRegions(area: HeadHitArea | null | undefined): readonly Hi
   if (area.cheek) {
     regions.push({ id: 'cheek', path: area.cheek, transform: area.transform });
   }
-  regions.push({ id: 'head', path: area.path, transform: area.transform });
+  regions.push({ id: 'head', path: area.path, transform: area.transform, hatSpace: area.hatSpace });
   return regions;
 }
 
@@ -114,10 +115,11 @@ export function createBuiltinPackRuntime(): PackRuntime {
       return headHitAreaToRegions(drawBearScene(ctx, leftPaw, rightPaw, workstation, character,
         frame.facing, frame.headRub, frame.sweat, undefined, 1, null, false, undefined, undefined, false, headphones));
     }
+    const hat: HatId = isHat(frame.hat) ? frame.hat : 'none';
 
     // 1. Exclusive transitions (exit / entrance / handoff)
     if (frame.transition?.kind === 'entrance') {
-      drawEntrance(ctx, frame.transition.elapsedMs, character, workstation);
+      drawEntrance(ctx, frame.transition.elapsedMs, character, workstation, hat);
       return [];
     }
     if (frame.transition) {
@@ -185,7 +187,7 @@ export function createBuiltinPackRuntime(): PackRuntime {
     }
     if (deskIdle?.kind === 'headStack') {
       if (!art) return loadingFrame();
-      art.drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn);
+      art.drawHeadStackFrame(ctx, workstation, character, deskIdle.pose, worn, hat);
       return [];
     }
     if (deskIdle?.kind === 'makeup') {
