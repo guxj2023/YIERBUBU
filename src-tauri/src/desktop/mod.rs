@@ -578,7 +578,24 @@ pub fn pet_needs_recovery(app: &AppHandle) -> bool {
     })
 }
 
+/// 强制更新期间隐藏桌宠主窗（同步 visible 状态、对方窗口与托盘文案）。
+/// 更新安装完成后应用重启，主窗按正常启动流程恢复显示。
+pub fn hide_pet_for_forced_update(app: &AppHandle) {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    if let (Some(window), Some(desktop)) = (
+        app.get_webview_window("main"),
+        app.try_state::<Desktop>(),
+    ) {
+        if desktop.visible.load(Ordering::Relaxed) {
+            let _ = set_visible(&window, &desktop, false);
+        }
+    }
+}
+
 pub fn focus_existing(app: &AppHandle) {
+    if crate::updater::focus_forced_update_window(app) {
+        return;
+    }
     let Some(window) = app.get_webview_window("main") else {
         return;
     };

@@ -68,8 +68,8 @@ pub enum KeyboardLayout {
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UpdateMode {
-    #[default]
     Manual,
+    #[default]
     Auto,
 }
 
@@ -164,7 +164,7 @@ impl Default for Preferences {
             accessories: BTreeMap::new(),
             devices_face_pet: false,
             keyboard_layout: KeyboardLayout::default(),
-            update_mode: UpdateMode::Manual,
+            update_mode: UpdateMode::Auto,
             rest_reminder: RestReminder::default(),
         }
     }

@@ -383,7 +383,13 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 }
             }
             MenuAction::Hide | MenuAction::Show => {
-                set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                if matches!(action, MenuAction::Show)
+                    && crate::updater::focus_forced_update_window(app)
+                {
+                    // 强制更新未完成，不允许重新显示桌宠，把更新窗口拉到前面。
+                } else {
+                    set_visible(&window, &desktop, matches!(action, MenuAction::Show))?;
+                }
             }
             MenuAction::Pause | MenuAction::Resume => {
                 let paused = matches!(action, MenuAction::Pause);
