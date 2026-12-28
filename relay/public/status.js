@@ -136,14 +136,6 @@ function setHint(state, text) {
 }
 
 let live = false;
-/** 快照里的动作文案表变了（第一次收到、或中继升级）时通知测试台。 */
-let onIdleText = null;
-let lastIdleText = '';
-export function onIdleTextChange(callback) {
-  onIdleText = callback;
-  // 注册晚于首次 render 的话，lastIdleText 已被填上，回调就永远不再触发。
-  lastIdleText = '';
-}
 
 /** 每次收到快照就回调一次，交给 tester.js 画房间树。 */
 let onSnapshotCb = null;
@@ -158,13 +150,6 @@ export function onSnapshot(callback) {
 export function render(data) {
   lastSnapshot = data;
   lastUpdate = Date.now();
-  // 只有文案表真的变了才通知：测试台收到通知会 innerHTML 重建动作按钮，
-  // 无条件通知的话跨在重建上的点击不会触发 click。
-  const idleTextKey = JSON.stringify(data.idleText ?? null);
-  if (idleTextKey !== lastIdleText) {
-    lastIdleText = idleTextKey;
-    onIdleText?.(data.idleText);
-  }
   els.rooms.textContent = data.rooms;
   // 在线 = 所有连着的 app（含没加入房间的）；房间内人数在房间块头上。
   els.online.textContent = data.online ?? data.members;

@@ -282,7 +282,7 @@ export function createPeer({ kind, list, room, extraHtml, prefix, seq, extraClas
 }
 
 /** 测试员加入后的测试按钮。 */
-export function testerPanels(keyOps, mouseOps, gestures, anims) {
+export function testerPanels(keyOps, mouseOps, gestures) {
   const button = (attr, value, label, cls = '') =>
     '<button ' + (cls ? 'class="' + cls + '" ' : '') + 'data-' + attr + '="' + value + '">' + label + '</button>';
   return (
@@ -290,8 +290,7 @@ export function testerPanels(keyOps, mouseOps, gestures, anims) {
     groupHtml('鼠标', mouseOps.map(([label, op]) => button('op', op, label)).join(''), 'mouse') +
     groupHtml('手势', gestures.map(([label, kind, target]) =>
       '<button data-gesture="' + kind + '" data-gesture-target="' + target + '">' + label + '</button>').join(''), 'gestures') +
-    groupHtml('动作', anims.map(([label, kind]) => button('anim', kind, label)).join(''), 'anims') +
-    groupHtml('客户端动作', '', 'catalog') +
+    groupHtml('动作', '', 'anims') +
     '<button class="leave quiet wide">退出房间</button>'
   );
 }
@@ -331,4 +330,3 @@ const EXIT_ANIM_MS = 2700;
 const HEADPHONE_TAKE_OFF_MS = 1550;
 /** BearPods（EarPods）逐侧摘下更慢，和 headphoneState.ts 的 EARPODS_TAKE_OFF_MS 对齐。 */
 const EARPODS_TAKE_OFF_MS = 3333;
-

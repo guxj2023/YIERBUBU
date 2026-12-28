@@ -5,7 +5,7 @@
 import { LAYOUT_KEYS, escapeHtml, sharecode, trackComposition } from './shared.js';
 import { createMirrorBot } from './mirror.js';
 import { createPeer, testerPanels } from './peerCard.js';
-import { onIdleTextChange, onSnapshot } from './status.js';
+import { onSnapshot } from './status.js';
 import { syncMemberCards } from './memberCard.js';
 
 // 文案和实际发出的 op 分开写：真实客户端发的是「按下左键」这类带「按下」的写法。
@@ -43,76 +43,21 @@ const KEY_OPS = [
   ['A', '按 KeyA'], ['S', '按 KeyS'], ['空格', '按 Space'],
   ['回车', '按 Enter'], ['F', '按 KeyF'], ['J', '按 KeyJ'],
 ];
-// 分组只是为了让面板好读。角色专属动作要标出来是谁的：客户端按对端角色再筛一次，这里只是给按钮加个标注。
-const CHARACTER_ONLY = { makeup: '一二', nosePick: '布布' };
-const BUTTON_LABEL = {
-  noodle: '吃泡面', drumstick: '吃鸡腿', cookie: '吃饼干', tea: '喝茶', boba: '奶茶', cola: '喝可乐', fishing: '摸鱼',
-  stretch: '伸懒腰', headStack: '叠叠乐', sleep: '睡觉', phone: '玩手机', whistle: '吹口哨',
-};
-// 中继认识的动作 = 状态页快照里的 idleText。不手写列表 —— 上游加动作时
-// 这里会漏（cheekRub 漏过一次）。第一次拿到快照前先空着。
-let ANIMS = [];
-const ANIM_ORDER = ['noodle', 'drumstick', 'cookie', 'cheekRub', 'tea', 'boba', 'cola', 'fishing', 'stretch', 'headStack', 'sleep', 'phone', 'whistle', 'makeup', 'nosePick'];
-/** 动作种类 → 中文名，随 ANIMS 一起重建。 */
-const ANIM_LABELS = new Map();
-
-function setAnimsFromIdleText(idleText) {
-  const entries = Object.keys(idleText).filter((k) => k !== 'entrance' && k !== 'exit');
-  // 已知的按固定顺序排，新加的排在后面
-  entries.sort((a, b) => {
-    const ia = ANIM_ORDER.indexOf(a), ib = ANIM_ORDER.indexOf(b);
-    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
-  });
-  // 按钮上的短文案。没列的从中继文案去「在」——新动作至少有个能点的名字。
-  ANIMS = entries.map((kind) => {
-    const label = BUTTON_LABEL[kind] ?? idleText[kind].replace(/^在/, '');
-    const only = CHARACTER_ONLY[kind];
-    return [only ? `${label}(${only})` : label, kind];
-  });
-  ANIM_LABELS.clear();
-  for (const [label, kind] of ANIMS) ANIM_LABELS.set(kind, label);
-}
-
-const EXIT_ANIM_MS = 2700; // 客户端 exitMs。断得太快动画演到一半就没了。
+const CHARACTER_ONLY = new Map([['makeup', '一二'], ['nosePick', '布布']]);
 const WALK_INTERVAL_MS = 260;
-const GESTURE_INTERVAL_MS = 90; // 真实揉头是连续的 pointermove，90ms 一帧才像在摸。
-// 持续状态：桌宠端不会自己结束，tester 必须在切下一项前显式发 animOff。
-// 这里的数字是演示时长（holdMs），同时并入 ANIM_DURATIONS —— 两处只维护这一张表。
-// 摸鱼（fishing）没有固定时长，给 6 秒观察窗口。
-const PERSISTENT_ANIM_HOLD_MS = {
-  fishing: 6000,
-  phone: 2300,
-  cellExperiment: 18000, // 入场 2.2 秒，完整循环 15 秒。
-  sleep: 3250,
-};
-const PERSISTENT_ANIMS = new Set(Object.keys(PERSISTENT_ANIM_HOLD_MS));
+const GESTURE_INTERVAL_MS = 90;
+// 客户端只登记短动作。持续动作由测试员定时结束，演示时长不发给客户端。
+const PERSISTENT_ACTIONS = [
+  { kind: 'fishing', label: '摸鱼', holdMs: 6000 },
+  { kind: 'phone', label: '玩手机', holdMs: 2300 },
+  { kind: 'cellExperiment', label: '做实验', holdMs: 18000 },
+  { kind: 'sleep', label: '睡觉', holdMs: 3250 },
+];
 
-// 每个动作演完要多久。数字来自桌宠端 idleActions.ts 各动作的 enter + 主体 + exit。
-// 短动作由桌宠端按自身时长自然退场；提前发 animOff 会把动作末帧和退场截断。
-const ANIM_DURATIONS = {
-  // noodle: 入场 1650 + 嗦面 300×15 + 退场 950
-  noodle: 7100,
-  // drumstick: 入场 1350 + 咀嚼 320×13 + 退场 780
-  drumstick: 6290,
-  // cookie: 入场 1450 + 咬 320×14 + 退场 720
-  cookie: 6650,
-  // cheekRub: 入场 740 + 揉脸 760×6 + 退场 640
-  cheekRub: 5940,
-  // cola: 入场 1100 + 喝 1440×4 + 退场 780
-  cola: 7640,
-  tea: 7450, boba: 7350, stretch: 4700,
-  // headStack: 主体 4400 + 回跳 530 + 松爪 625（headStackMotion.ts 的 exit 时间线）
-  headStack: 5555,
-  whistle: 3980, makeup: 3560, nosePick: 5170,
-  ...PERSISTENT_ANIM_HOLD_MS,
-};
-
-// 遍历：键盘按当前配列依次按一遍；鼠标和动作各走一遍固定序列。
 const WALKS = {
   keys: (layout) => (LAYOUT_KEYS[layout] || []).map((code) => ({ t: 'op', op: '按 ' + code })),
   mouse: () => MOUSE_OPS.map(([, op]) => ({ t: 'op', op })),
   gestures: () => GESTURES.flatMap(([, kind, target]) => gestureFrames(kind, target)),
-  anims: () => ANIMS.map(([, kind]) => ({ t: 'anim', kind, on: true, holdMs: ANIM_DURATIONS[kind] })),
 };
 
 let botSeq = 0;
@@ -246,7 +191,7 @@ function createBot(room) {
     kind: 'bot',
     list: room.listEl,
     room: room.name,
-    extraHtml: testerPanels(KEY_OPS, MOUSE_OPS, GESTURES, ANIMS),
+    extraHtml: testerPanels(KEY_OPS, MOUSE_OPS, GESTURES),
     prefix: '测试员',
     seq: ++botSeq,
   });
@@ -259,7 +204,7 @@ function createBot(room) {
     layout: () => q('.layout').value,
   });
   peer.runner = runner;
-  runner.setCatalog(room.actions);
+  runner.setActions(room.actions);
   peer.onToggle = (on) => {
     if (!on) runner.stopAll();
     runner.paint();
@@ -272,7 +217,6 @@ function createBot(room) {
       sendOp(botSend, b.dataset.op);
     });
   });
-  bindAnimButtons(peer);
   peer.el.querySelectorAll('[data-gesture]').forEach((b) => {
     b.addEventListener('click', () => {
       runner.stopAll();
@@ -287,32 +231,6 @@ function sendOp(send, op) {
   send({ t: 'op', op });
   const up = releaseOpOf(op);
   if (up) setTimeout(() => send({ t: 'op', op: up }), PRESS_HOLD_MS);
-}
-
-function bindAnimButtons(peer) {
-  peer.el.querySelectorAll('[data-anim]').forEach((b) => {
-    b.addEventListener('click', () => {
-      const kind = b.dataset.anim;
-      if (PERSISTENT_ANIMS.has(kind)) {
-        peer.runner.start(b.closest('.bot-group'), [{ t: 'anim', kind, on: true, holdMs: ANIM_DURATIONS[kind] }]);
-      } else {
-        peer.runner.stopAll();
-        peer.send({ t: 'anim', kind, on: true });
-      }
-    });
-  });
-}
-
-function repaintAnimGroups() {
-  for (const room of rooms.values()) {
-    for (const peer of room.bots.values()) {
-      const pane = peer.el.querySelector('.bot-group[data-kind="anims"] .bot-pane');
-      if (!pane) continue;
-      pane.innerHTML = ANIMS.map(([label, kind]) =>
-        '<button data-anim="' + kind + '">' + label + '</button>').join('');
-      bindAnimButtons(peer);
-    }
-  }
 }
 
 /** 房间已经建过就滚过去闪一下，没建过就建一个。两种都算「选中」。 */
@@ -411,7 +329,7 @@ function syncRooms(data) {
     const { members = [], actions = [] } = active.get(name) || {};
     if (JSON.stringify(actions) !== JSON.stringify(view.actions)) {
       view.actions = actions;
-      for (const peer of view.bots.values()) peer.runner?.setCatalog(actions);
+      for (const peer of view.bots.values()) peer.runner?.setActions(actions);
     }
     for (const member of members) {
       if (!isVirtualId(member.id)) people.push(member);
@@ -575,11 +493,6 @@ function start() {
 
   // 房间树由快照驱动：中继上出现的房间自动认领，成员卡片就地更新。
   onSnapshot(syncRooms);
-
-  onIdleTextChange((idleText) => {
-    setAnimsFromIdleText(idleText);
-    repaintAnimGroups();
-  });
 }
 
 bindNoteEditor();
@@ -594,25 +507,28 @@ function createRunner(card, { send, connected, layout }) {
   const groups = [...card.querySelectorAll('.bot-group')];
   let active = null; // { kind, frames, index, timer, section }
 
-  const catalog = card.querySelector('[data-kind="catalog"]');
-  let catalogFrames = [];
+  const anims = card.querySelector('[data-kind="anims"]');
+  let animFrames = [];
 
-  function setCatalog(actions) {
-    if (active?.section === catalog) stopAll();
-    catalog.hidden = !actions.length;
-    catalogFrames = actions;
-    catalog.querySelector('.bot-pane').replaceChildren(...catalogFrames.map(frame => {
+  function setActions(actions) {
+    // 目录变化时结束旧轮播，单独点播的持续动作不依赖房间目录。
+    if (active?.section === anims && (active.frames === animFrames || !active.frames[0].holdMs)) stopAll();
+    const short = actions.filter(action => !PERSISTENT_ACTIONS.some(p => p.kind === action.kind));
+    animFrames = short.map(action => {
+      const only = CHARACTER_ONLY.get(action.kind);
+      return only ? { ...action, label: action.label + '(' + only + ')' } : action;
+    }).concat(PERSISTENT_ACTIONS);
+    anims.querySelector('.bot-pane').replaceChildren(...animFrames.map(frame => {
       const button = document.createElement('button');
       button.textContent = frame.label;
-      button.dataset.action = frame.kind;
-      button.onclick = () => start(catalog, [frame]);
+      button.dataset.anim = frame.kind;
+      button.onclick = () => start(anims, [frame]);
       return button;
     }));
   }
 
   const intervalOf = (frame, kind) => {
-    if (kind === 'catalog') return frame.ms;
-    if (kind === 'anims') return frame?.holdMs ?? 3000;
+    if (kind === 'anims') return frame.ms ?? frame.holdMs;
     if (kind === 'gestures') return GESTURE_INTERVAL_MS;
     return WALK_INTERVAL_MS;
   };
@@ -645,11 +561,11 @@ function createRunner(card, { send, connected, layout }) {
     if (active.index + 1 >= active.frames.length || !connected()) return stopAll();
     // 持续状态不会自己结束，切下一项前才收；短动作自然退场，不提前发 animOff。
     const previous = active.frames[active.index];
-    if (active.kind === 'anims' && previous && PERSISTENT_ANIMS.has(previous.kind)) {
+    if (previous?.holdMs) {
       send({ t: 'animOff' });
     }
     const frame = active.frames[++active.index];
-    if (active.section === catalog) {
+    if (active.section === anims) {
       send({ t: 'anim', kind: frame.kind, on: true, ms: frame.ms });
     } else if (frame.t === 'op') {
       sendOp(send, frame.op);
@@ -664,7 +580,7 @@ function createRunner(card, { send, connected, layout }) {
     stopAll();
     if (!connected()) return;
     const kind = section.dataset.kind;
-    const frames = selected ?? (section === catalog ? catalogFrames : WALKS[kind](layout()));
+    const frames = selected ?? (section === anims ? animFrames : WALKS[kind](layout()));
     active = { kind, section, frames, index: -1, timer: null };
     tick();
   }
@@ -685,11 +601,7 @@ function createRunner(card, { send, connected, layout }) {
   function stopAll() {
     if (!active) return;
     clearTimeout(active.timer);
-    // 动作被打断时收掉持续状态，不然熊会一直保持着上一个姿势。
-    const current = active.frames[active.index];
-    if (active.section === catalog || (active.kind === 'anims' && current && PERSISTENT_ANIMS.has(current.kind))) {
-      send({ t: 'animOff' });
-    }
+    if (active.section === anims && active.index >= 0) send({ t: 'animOff' });
     active = null;
     paint();
   }
@@ -706,7 +618,7 @@ function createRunner(card, { send, connected, layout }) {
     });
   }
 
-  return { start, stopAll, paint, setCatalog };
+  return { stopAll, paint, setActions };
 }
 
 /** 把一帧说成人话：op 帧去掉"按 "前缀，anim 帧用中文名。 */
@@ -720,5 +632,5 @@ function describe(frame) {
     const text = frame.op.replace(/^按 /, '');
     return /^Key[A-Z]$/.test(text) ? '按键 ' + text.slice(3) : text;
   }
-  return frame.label || ANIM_LABELS.get(frame.kind) || frame.kind;
+  return frame.label || frame.kind;
 }
