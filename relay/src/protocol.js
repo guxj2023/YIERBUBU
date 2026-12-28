@@ -232,12 +232,12 @@ function clampCoordinate(value) {
   return Number.isFinite(value) ? Math.max(-200, Math.min(200, value)) : 0;
 }
 
-// 只收展示所需字段。已内置的按钮仍用服务端文案和演示时长。
+// 只收展示所需字段。进出场由连接控制。
 function parseActionCatalog(actions) {
   const result = new Map();
   if (!Array.isArray(actions)) return result;
   for (const item of actions.slice(0, 64)) {
-    if (!isActionId(item?.kind) || Object.hasOwn(IDLE_TEXT, item.kind)) continue;
+    if (!isActionId(item?.kind) || item.kind === 'entrance' || item.kind === 'exit') continue;
     const label = typeof item.label === 'string' ? item.label.trim().replace(/^正在/, '').slice(0, 32) : '';
     if (!label || !Number.isInteger(item.ms) || item.ms < 100 || item.ms > 60000) continue;
     result.set(item.kind, { kind: item.kind, label, ms: item.ms });
