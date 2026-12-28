@@ -35,7 +35,7 @@ interface FishingMotion {
 type LongIdleKind = 'fishing' | 'phone';
 
 const pairNextFrameIn = (ms: number) => 30 - ms % 30;
-const builtinShortIdleActions = {
+export const builtinShortIdleActions = {
   tea: { durationMs: teaDurationMs },
   boba: { durationMs: bobaDurationMs },
   cola: { durationMs: colaDurationMs },
@@ -64,6 +64,14 @@ function shortIdleAction(
     return builtinShortIdleActions[kind as keyof typeof builtinShortIdleActions];
   }
   return undefined;
+}
+
+export function isAway(kind: string | null) {
+  return kind === 'cellExperiment' || kind === 'sleep';
+}
+
+export function isMenuIdle(kind: string): kind is 'phone' | 'fishing' | 'sleep' | 'cellExperiment' {
+  return kind === 'fishing' || kind === 'phone' || isAway(kind);
 }
 
 export function isShortIdle(kind: string): kind is ShortIdleKind {
@@ -98,6 +106,7 @@ const idleDescriptions: Record<Exclude<IdleKind, AiAction>, string> = {
   makeup: '正在补妆',
   nosePick: '正在抠鼻屎',
   sleep: '正在打瞌睡',
+  cellExperiment: '正在做实验',
 };
 
 export function idleDescription(kind: IdleKind): string {
@@ -109,6 +118,7 @@ interface ActiveIdle {
   startedAt: number;
   mode: InteractionMode;
   aiRequest?: ShortIdleKind;
+  until?: number;
 }
 
 type Phase =
@@ -153,8 +163,16 @@ export class IdleController {
     this.cancelSleep();
   }
 
+  manualDuration(kind: IdleKind): number | undefined {
+    if (kind === 'fishing') return 1_740 + 20 * 90 * 2;
+    if (kind === 'phone') return 1_650 + 2_500;
+    return shortIdleAction(kind)?.durationMs;
+  }
+
   start(kind: IdleKind, now: number, mode: InteractionMode, aiRequest?: ShortIdleKind): void {
-    this.state = { phase: 'playing', action: { kind, startedAt: now, mode, aiRequest } };
+    const duration = mode === 'manual' ? this.manualDuration(kind) : undefined;
+    const until = duration === undefined ? undefined : now + duration;
+    this.state = { phase: 'playing', action: { kind, startedAt: now, mode, aiRequest, until } };
     this.cancelSleep();
   }
 
@@ -253,16 +271,17 @@ export class IdleController {
     const elapsed = now - startedAt;
     const interval = pace ? idleInterval(deskIdleFrameMs, kind === 'sleep', lowPower) : deskIdleFrameMs;
     const action = shortIdleAction(kind);
-    const remaining = action ? action.durationMs - elapsed
-      : kind === 'sleep' ? Infinity : this.lastActivityAt + deepSleepIdleMs - now;
-    if (remaining <= 0) return { type: 'exit', sleep: !action };
+    const remaining = active.until !== undefined ? active.until - now
+      : action ? action.durationMs - elapsed
+      : kind === 'sleep' || active.mode === 'manual' ? Infinity : this.lastActivityAt + deepSleepIdleMs - now;
+    if (remaining <= 0) return { type: 'exit', sleep: !action && active.mode !== 'manual' };
     if (action?.nextFrameIn) return { type: 'wait', delay: action.nextFrameIn(elapsed), animate: false };
     const enterMs = this.enterDuration(kind, character, earPods);
     const animate = elapsed < enterMs;
     const wait = animate ? enterMs - elapsed
       : kind === 'headStack' ? headStackNextBeatIn(character, elapsed)
       : kind === 'fishing' ? fishingFrameMs - (elapsed - fishingCycleStartMs + fishingEntryOffsetMs) % fishingFrameMs
-      : interval;
+      : kind === 'cellExperiment' ? Math.max(60, interval) : interval;
     return { type: 'wait', delay: Math.min(wait, remaining), animate };
   }
 }
