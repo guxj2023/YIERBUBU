@@ -2,7 +2,8 @@ name: Build Ubuntu 22.04+ Package
 
 on:
   push:
-    branches: ['**']
+    branches: [main]
+    tags: ['v*']
     paths:
       - 'src/**'
       - 'src-tauri/**'
@@ -11,6 +12,7 @@ on:
       - 'vite.config.ts'
       - '.github/workflows/linux.yml'
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -47,6 +49,14 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Verify version consistency
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            node scripts/check-versions.mjs --tag "$GITHUB_REF_NAME"
+          else
+            node scripts/check-versions.mjs
+          fi
+
       - name: Validate frontend
         run: npm run build
 
@@ -60,7 +70,15 @@ jobs:
 
       - name: Build Ubuntu Debian package
         shell: bash
-        run: npm run tauri:build -- --bundles deb -- --locked
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            npm run tauri:build -- --bundles deb --config src-tauri/tauri.updater.conf.json -- --locked
+          else
+            npm run tauri:build -- --bundles deb -- --locked
+          fi
 
       - name: Inspect package and create checksum
         shell: bash
@@ -120,3 +138,13 @@ jobs:
             echo 'Installed executable has unresolved shared libraries' >&2
             exit 1
           fi
+
+  publish-linux:
+    needs: [build-linux, verify-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      platform: linux

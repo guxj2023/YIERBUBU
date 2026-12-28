@@ -1,6 +1,6 @@
 {
   "name": "yierbubu",
-  "version": "0.2.0",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -11,8 +11,11 @@
     "test": "npm run test:unit && node scripts/check-vector-pack-runtime.mjs && node scripts/check-headphones.mjs && node scripts/check-desktop-ui.mjs && node scripts/check-pack-stress-and-recovery.mjs && node scripts/check-author-walkthrough.mjs && node scripts/check-stage-g-extensions.mjs",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
+    "tauri:build:local": "APPLE_SIGNING_IDENTITY=\"YIERBUBU Dev\" tauri build",
     "ybpack:validate": "node scripts/ybpack.mjs validate",
-    "ybpack:pack": "node scripts/ybpack.mjs pack"
+    "ybpack:pack": "node scripts/ybpack.mjs pack",
+    "release:retry": "node scripts/retry-release.mjs",
+    "version:bump": "node scripts/bump-version.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.12.6",
