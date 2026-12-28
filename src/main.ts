@@ -3307,7 +3307,7 @@ async function startBearScene(
     canPress: () => interactionMode() === 'normal',
     press(source, code) {
       const key = keyForCode(code, workstation.keyboardLayout);
-      if (key) hold(source, key);
+      if (key) hold(source, key, true);
     },
   });
   if (peerMode && peerId) await peerState.restore(peerId);

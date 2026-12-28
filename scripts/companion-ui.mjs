@@ -66,7 +66,7 @@ function installPeerMock(restore = false) {
     const transform = ctx.transform.bind(ctx);
     const stroke = ctx.stroke.bind(ctx);
     const h = {
-      check, tick, settle, notes: 0, matrices: [],
+      check, tick, settle, notes: 0, sweatDrops: 0, matrices: [],
       label: () => canvas.getAttribute('aria-label'),
       state: patch => window.__peer.onState({
         id: 'remote1', character: '一二', keyboardLayout: '87', hat: 'none', idle: null, ...patch,
@@ -81,6 +81,7 @@ function installPeerMock(restore = false) {
     ctx.transform = (...args) => { h.matrices.push(args); transform(...args); };
     ctx.stroke = function (...args) {
       if (this.strokeStyle === '#ee8698' || this.strokeStyle === '#a482ce') h.notes++;
+      if (this.fillStyle === '#a9e0f4' && this.globalAlpha > 0) h.sweatDrops++;
       return stroke.apply(this, args);
     };
     return h;
@@ -199,6 +200,23 @@ function installPeerMock(restore = false) {
     tick(2000);
     check(document.querySelector('#press-status').textContent.includes('松开 Caps'),
       'Peer waited for a Caps Lock release');
+
+    const type = () => {
+      window.__peer.onOp({ op: '按 KeyA' });
+      tick(80);
+      window.__peer.onOp({ op: '松开 KeyA' });
+      tick(120);
+    };
+    for (let i = 0; i < 15; i++) type();
+    check(h.sweatDrops === 0, 'Peer started sweating too early');
+    type();
+    type();
+    check(h.sweatDrops > 0, 'Peer did not sweat during rapid typing');
+    tick(700);
+    h.sweatDrops = 0;
+    type();
+    check(h.sweatDrops === 0, 'Peer kept sweating after a typing break');
+    tick(500);
 
     // A peer ignores local AI sessions but plays actual remote animation frames.
     for (const [kind, text] of Object.entries({
