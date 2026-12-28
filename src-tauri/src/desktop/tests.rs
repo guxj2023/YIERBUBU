@@ -102,7 +102,7 @@ fn saved_settings_defaults_and_round_trips_click_through() {
     let legacy: SavedSettings = serde_json::from_str("{}").unwrap();
     assert!(!legacy.click_through);
     assert!(!legacy.preferences.headphones);
-    assert_eq!(legacy.preferences.update_mode, UpdateMode::Manual);
+    assert_eq!(legacy.preferences.update_mode, UpdateMode::Auto);
     assert_eq!(legacy.preferences.rest_reminder, RestReminder::default());
     assert_eq!(legacy.ignored_update_version, None);
 
