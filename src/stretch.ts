@@ -867,7 +867,13 @@ function drawStretchArtwork(ctx: CanvasRenderingContext2D, character: Character,
 
   const transform = ctx.getTransform();
   ctx.restore();
-  return { path: clampedFrame < 12 ? reachingHeadHit : restingHeadHit, transform };
+  // 帽子锚点用这一帧真实画出来的头形（drawHead 的 head.fill + headDy），而不是给点击判定
+  // 用的简化外轮廓：简化轮廓包围盒偏高、偏宽，帽子会悬在头顶上方并显得过大。
+  return {
+    path: clampedFrame < 12 ? reachingHeadHit : restingHeadHit,
+    transform,
+    hatSpace: { path: spec.head.fill, transform: transform.translate(0, spec.headDy) },
+  };
 }
 
 function drawTransition(
