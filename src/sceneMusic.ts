@@ -19,6 +19,25 @@ export class SceneMusic {
 
   get active(): boolean { return this.motion.active; }
 
+  private peerTarget?: boolean;
+
+  syncPeer(playing: boolean, first: boolean): void {
+    this.monitoring = true;
+    if (!first && this.peerTarget === playing) return;
+    window.clearTimeout(this.playbackTimer);
+    this.peerTarget = playing;
+    if (first) this.motion.reset();
+    const apply = () => {
+      this.motion.setActive(playing, performance.now());
+      this.relabel();
+      this.redraw();
+    };
+    if (first) apply();
+    else if (playing !== this.active) {
+      this.playbackTimer = window.setTimeout(apply, this.motion.transitionDelay(playing, performance.now()));
+    }
+  }
+
   async connect(onChange: () => void): Promise<void> {
     if (!tauri) return;
     const pet = tauri.window.getCurrentWindow();
