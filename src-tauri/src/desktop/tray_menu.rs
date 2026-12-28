@@ -1,3 +1,13 @@
+use super::settings::{
+    headphone_preference, AccessoryPreferenceChange, PreferenceChange, Preferences,
+    AIRPODS_MAX_COLOR_IDS, BEIHAI_BEAR_COLOR_IDS, BEIHAI_BEAR_MODEL_ID, BUILTIN_AIRPODS_MAX_ID,
+    EARPODS_MODEL_ID, HEADPHONE_MODELS,
+};
+#[cfg(target_os = "linux")]
+use super::settings::{MENU_OPACITY_PRESETS, MENU_SCALE_PRESETS};
+#[cfg(target_os = "linux")]
+use crate::action_catalog::ActionCatalog;
+use crate::hat::HatId;
 use serde::{Deserialize, Serialize};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -105,11 +115,88 @@ pub(super) fn rebuild_linux_context_menu(app: &AppHandle, desktop: &Desktop) -> 
             .text("interact-stretch", "伸懒腰")
             .text("interact-whistle", "吹口哨")
             .items(&[&exclusive_interact])
+            .text("interact-fishing", "摸会儿鱼")
+            .text("interact-phone", "玩会儿手机")
             .build()?;
-        let interact_menu = SubmenuBuilder::new(app, "互动")
-            .items(&[&eat_menu, &drink_menu, &do_menu])
+        let mut interact =
+            SubmenuBuilder::new(app, "互动").items(&[&eat_menu, &drink_menu, &do_menu]);
+        let ai_actions = app.state::<ActionCatalog>().ai_menu();
+        if !ai_actions.is_empty() {
+            let mut ai = SubmenuBuilder::new(app, "AI 动作");
+            for action in ai_actions {
+                ai = ai.text(
+                    format!("act:{}:{}", meta.selection_version, action.id),
+                    &action.label,
+                );
+            }
+            interact = interact.item(&ai.build()?);
+        }
+        let interact_menu = interact.build()?;
+        let hat_menu = SubmenuBuilder::new(app, "帽子")
+            .text("hat-none", "不戴")
+            .text("hat-huangdi", "皇上帽")
+            .text("hat-mian", "帝王帽")
+            .text("hat-beanie", "毛线帽")
+            .text("hat-crown", "皇冠")
+            .text("hat-graduation", "学士帽")
+            .text("hat-santa", "圣诞帽")
+            .text("hat-wizard", "魔法帽")
+            .text("hat-magician", "魔术帽")
             .build()?;
-        builder = builder.items(&[&interact_menu]);
+        let headphone_menu = SubmenuBuilder::new(app, "耳机")
+            .text("hp-off", "不戴耳机")
+            .text("hp-on", "戴上耳机")
+            .separator()
+            .text("hp-model-airpodsMax", "BearPods Max")
+            .text("hp-model-earPods", "BearPods")
+            .text("hp-model-beihaiBear", "北海巨熊")
+            .separator()
+            .text("hp-color-silver", "银白色")
+            .text("hp-color-midnight", "午夜黑")
+            .text("hp-color-starlight", "星光色")
+            .text("hp-color-blue", "蓝色")
+            .text("hp-color-purple", "紫色")
+            .text("hp-color-orange", "橙色")
+            .separator()
+            .text("hp-color-bear-black", "黑色")
+            .text("hp-color-bear-pink", "粉色")
+            .text("hp-color-bear-cat-black", "萌猫版黑色")
+            .text("hp-color-bear-cat-pink", "萌猫版粉色")
+            .build()?;
+        let scale_menu = {
+            let mut menu = SubmenuBuilder::new(app, "尺寸");
+            for preset in MENU_SCALE_PRESETS {
+                let id = format!("scale-{preset}");
+                let label = format!("{preset}%");
+                menu = menu.text(id.as_str(), &label);
+            }
+            menu.build()?
+        };
+        let opacity_menu = {
+            let mut menu = SubmenuBuilder::new(app, "透明度");
+            for preset in MENU_OPACITY_PRESETS {
+                let id = format!("opacity-{preset}");
+                let label = format!("{preset}%");
+                menu = menu.text(id.as_str(), &label);
+            }
+            menu.build()?
+        };
+        let room_menu = SubmenuBuilder::new(app, "房间")
+            .text("room-leave", "退出房间")
+            .build()?;
+        let away_menu = SubmenuBuilder::new(app, "离开一会儿")
+            .text("interact-cell-experiment", "做实验去了")
+            .text("interact-sleep", "趴着睡会儿")
+            .build()?;
+        builder = builder.items(&[
+            &hat_menu,
+            &headphone_menu,
+            &room_menu,
+            &interact_menu,
+            &away_menu,
+            &scale_menu,
+            &opacity_menu,
+        ]);
     } else if !meta.menu_actions.is_empty() {
         let mut sub = SubmenuBuilder::new(app, "互动");
         for action in &meta.menu_actions {
@@ -188,6 +275,24 @@ pub(super) fn menu_action_for_id(
             selection_version,
         });
     }
+    if let Some(model) = id.strip_prefix("hp-model-") {
+        return Some(MenuAction::HeadphoneModel(model.to_string()));
+    }
+    if let Some(color) = id.strip_prefix("hp-color-") {
+        return Some(MenuAction::HeadphoneColor(color.to_string()));
+    }
+    if let Some(scale) = id
+        .strip_prefix("scale-")
+        .and_then(|raw| raw.parse::<u16>().ok())
+    {
+        return Some(MenuAction::Scale(scale));
+    }
+    if let Some(opacity) = id
+        .strip_prefix("opacity-")
+        .and_then(|raw| raw.parse::<u16>().ok())
+    {
+        return Some(MenuAction::Opacity(opacity));
+    }
     Some(match id {
         "settings" => MenuAction::Settings,
         "switch-character" => MenuAction::SwitchCharacter,
@@ -204,11 +309,29 @@ pub(super) fn menu_action_for_id(
         "interact-cheek-kiss" if character == Character::一二 => {
             MenuAction::Interact(PetInteraction::CheekKiss)
         }
-        "interact-nuzzle" if character == Character::布布 => MenuAction::Interact(PetInteraction::Nuzzle),
+        "interact-nuzzle" if character == Character::布布 => {
+            MenuAction::Interact(PetInteraction::Nuzzle)
+        }
         "interact-exclusive" => match character {
             Character::一二 => MenuAction::Interact(PetInteraction::Makeup),
             Character::布布 => MenuAction::Interact(PetInteraction::NosePick),
         },
+        "interact-cell-experiment" => MenuAction::Interact(PetInteraction::CellExperiment),
+        "interact-fishing" => MenuAction::Interact(PetInteraction::Fishing),
+        "interact-phone" => MenuAction::Interact(PetInteraction::Phone),
+        "interact-sleep" => MenuAction::Interact(PetInteraction::Sleep),
+        "hat-none" => MenuAction::Hat(HatId::None),
+        "hat-huangdi" => MenuAction::Hat(HatId::Huangdi),
+        "hat-mian" => MenuAction::Hat(HatId::Mian),
+        "hat-beanie" => MenuAction::Hat(HatId::Beanie),
+        "hat-crown" => MenuAction::Hat(HatId::Crown),
+        "hat-graduation" => MenuAction::Hat(HatId::Graduation),
+        "hat-santa" => MenuAction::Hat(HatId::Santa),
+        "hat-wizard" => MenuAction::Hat(HatId::Wizard),
+        "hat-magician" => MenuAction::Hat(HatId::Magician),
+        "hp-off" => MenuAction::Headphones(false),
+        "hp-on" => MenuAction::Headphones(true),
+        "room-leave" => MenuAction::LeaveRoom,
         "visibility" if visible => MenuAction::Hide,
         "visibility" => MenuAction::Show,
         "pause-input" if paused => MenuAction::Resume,
@@ -225,7 +348,10 @@ pub(super) fn menu_action_for_id(
 pub(super) fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let desktop = app.state::<Desktop>();
     let id = event.id().as_ref();
-    let character = if matches!(id, "interact-exclusive" | "interact-nuzzle" | "interact-cheek-kiss") {
+    let character = if matches!(
+        id,
+        "interact-exclusive" | "interact-nuzzle" | "interact-cheek-kiss"
+    ) {
         lock_unpoisoned(&desktop.file).saved.preferences.character
     } else {
         Character::default()
@@ -262,6 +388,10 @@ pub enum PetInteraction {
     CheekKiss,
     Makeup,
     NosePick,
+    CellExperiment,
+    Fishing,
+    Phone,
+    Sleep,
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -277,6 +407,27 @@ pub enum MenuAction {
         #[serde(rename = "selectionVersion")]
         selection_version: u64,
     },
+    /// 换帽子（右键菜单「帽子」子菜单）。帽子是个人设置，改完照常持久化并广播给对端。
+    Hat(HatId),
+    /// 右键菜单「耳机」子菜单：戴 / 不戴。
+    Headphones(bool),
+    /// 右键菜单「耳机 → 型号」：换型号（保留当前佩戴开关）。
+    HeadphoneModel(String),
+    /// 右键菜单「耳机 → 颜色」：按当前型号换配色。
+    HeadphoneColor(String),
+    /// 右键菜单「尺寸」子菜单：百分比。
+    Scale(u16),
+    /// 右键菜单「透明度」子菜单：百分比。
+    Opacity(u16),
+    /// 右键菜单「房间 → 退出房间」：退出当前房间（不断线）。
+    LeaveRoom,
+    /// 对方窗口右键：揉他的头 / 捏他的脸。发给对方，让他在主窗感觉到。
+    /// peer_id 前端不知道，close_pet_menu 从打开时记的那份补；default 让它不传也能过。
+    TouchPeer {
+        kind: TouchKind,
+        #[serde(default)]
+        peer_id: String,
+    },
     Hide,
     Show,
     Pause,
@@ -288,11 +439,81 @@ pub enum MenuAction {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TouchKind {
+    Rub,
+    Pinch,
+    HeadStack,
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PetInteractPayload {
     action_id: String,
     version: u64,
+}
+
+/// 右键菜单里直接改偏好的动作 → PreferenceChange（复用设置页同一套校验、持久化与广播）。
+/// 返回 None 表示这个动作不归偏好设置管（由 run_menu_action 自己处理）。
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(super) fn menu_preference_change(
+    prefs: &Preferences,
+    action: &MenuAction,
+) -> Result<Option<PreferenceChange>, String> {
+    let change = match action {
+        MenuAction::Hat(hat) => PreferenceChange::Hat(*hat),
+        MenuAction::Headphones(on) => PreferenceChange::Accessory(AccessoryPreferenceChange {
+            accessory_id: BUILTIN_AIRPODS_MAX_ID.to_string(),
+            enabled: *on,
+            model: None,
+            variant: None,
+        }),
+        MenuAction::HeadphoneModel(model) => {
+            if !HEADPHONE_MODELS.contains(&model.as_str()) {
+                return Err("不支持的耳机型号".into());
+            }
+            // 选型号就是戴上（与帽子点款式一致）；没戴时选型号也会打开耳机。
+            PreferenceChange::Accessory(AccessoryPreferenceChange {
+                accessory_id: BUILTIN_AIRPODS_MAX_ID.to_string(),
+                enabled: true,
+                model: Some(model.clone()),
+                variant: None,
+            })
+        }
+        MenuAction::HeadphoneColor(color) => {
+            let (_, _, model) = headphone_preference(prefs);
+            if model == BEIHAI_BEAR_MODEL_ID {
+                if !BEIHAI_BEAR_COLOR_IDS.contains(&color.as_str()) {
+                    return Err("不支持的耳机配色".into());
+                }
+                PreferenceChange::Accessory(AccessoryPreferenceChange {
+                    accessory_id: BEIHAI_BEAR_MODEL_ID.to_string(),
+                    enabled: true,
+                    model: None,
+                    variant: Some(color.clone()),
+                })
+            } else if model == EARPODS_MODEL_ID {
+                return Err("这个型号没有配色".into());
+            } else {
+                if !AIRPODS_MAX_COLOR_IDS.contains(&color.as_str()) {
+                    return Err("不支持的耳机配色".into());
+                }
+                // 选配色同样直接戴上（没戴时点配色也会打开耳机），和选型号 / 选帽子款式一致。
+                PreferenceChange::Accessory(AccessoryPreferenceChange {
+                    accessory_id: BUILTIN_AIRPODS_MAX_ID.to_string(),
+                    enabled: true,
+                    model: Some(BUILTIN_AIRPODS_MAX_ID.to_string()),
+                    variant: Some(color.clone()),
+                })
+            }
+        }
+        MenuAction::Scale(scale) => PreferenceChange::Scale(*scale),
+        MenuAction::Opacity(opacity) => PreferenceChange::Opacity(*opacity),
+        _ => return Ok(None),
+    };
+    Ok(Some(change))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -348,6 +569,24 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             .map_err(|err| err.message)?;
         return Ok(());
     }
+    // 对方窗口右键：不需要主窗，提前处理。
+    if let MenuAction::TouchPeer { kind, peer_id } = action {
+        crate::net::play_touch_from_menu(app, kind, &peer_id);
+        return Ok(());
+    }
+    let menu_change = {
+        let prefs = lock_unpoisoned(&desktop.file).saved.preferences.clone();
+        menu_preference_change(&prefs, &action)?
+    };
+    if let Some(change) = menu_change {
+        return super::preferences::apply_preference(app.clone(), desktop, change);
+    }
+    if matches!(action, MenuAction::LeaveRoom) {
+        if let Some(hub) = app.try_state::<crate::net::Hub>() {
+            crate::net::commands::leave_companion(app.clone(), hub)?;
+        }
+        return Ok(());
+    }
     let window = app.get_webview_window("main").ok_or("找不到桌宠窗口")?;
     let apply = || -> tauri::Result<()> {
         match action {
@@ -364,6 +603,15 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 });
             }
             MenuAction::SwitchCharacter => unreachable!(),
+            MenuAction::Hat(_)
+            | MenuAction::Headphones(_)
+            | MenuAction::HeadphoneModel(_)
+            | MenuAction::HeadphoneColor(_)
+            | MenuAction::Scale(_)
+            | MenuAction::Opacity(_)
+            | MenuAction::LeaveRoom => unreachable!(),
+            // 上面提前 return 了，到不了这里。
+            MenuAction::TouchPeer { .. } => {}
             MenuAction::Interact(interaction) => {
                 window.emit("pet-interact", interaction)?;
             }
@@ -411,6 +659,8 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::EnablePassThrough | MenuAction::DisablePassThrough => {
                 let enabled = matches!(action, MenuAction::EnablePassThrough);
                 window.set_ignore_cursor_events(enabled)?;
+                // 对方窗口也要一起穿透 / 恢复可点，否则开着穿透还能点到对端窗口。
+                crate::peer_windows::set_peers_click_through(app, enabled);
                 #[cfg(windows)]
                 {
                     windows_topmost::ensure_tool_window_style(&window);

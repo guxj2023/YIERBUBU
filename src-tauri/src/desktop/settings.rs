@@ -1,8 +1,5 @@
-use std::{
-    collections::BTreeMap,
-    fs, io,
-    path::PathBuf,
-};
+use crate::hat::HatId;
+use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use tauri::async_runtime::JoinHandle;
@@ -16,6 +13,24 @@ use crate::character_packs::{
 pub(super) const SCALE_RANGE: std::ops::RangeInclusive<u16> = 25..=150;
 pub(super) const OPACITY_RANGE: std::ops::RangeInclusive<u16> = 10..=100;
 pub(super) const BUILTIN_AIRPODS_MAX_ID: &str = "airpodsMax";
+
+/// 耳机型号与配色白名单，与前端 src/accessories.ts 对齐（右键菜单用）。
+pub(super) const HEADPHONE_MODELS: [&str; 3] = ["airpodsMax", "earPods", "beihaiBear"];
+pub(super) const AIRPODS_MAX_COLOR_IDS: [&str; 6] = [
+    "silver",
+    "midnight",
+    "starlight",
+    "blue",
+    "purple",
+    "orange",
+];
+pub(super) const BEIHAI_BEAR_COLOR_IDS: [&str; 4] =
+    ["bear-black", "bear-pink", "bear-cat-black", "bear-cat-pink"];
+/// 右键菜单「尺寸」「透明度」的预设档位（与前端 petMenu.ts 一致，Linux 原生菜单用）。
+#[cfg(target_os = "linux")]
+pub(super) const MENU_SCALE_PRESETS: [u16; 7] = [25, 42, 60, 80, 100, 120, 150];
+#[cfg(target_os = "linux")]
+pub(super) const MENU_OPACITY_PRESETS: [u16; 10] = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10];
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 pub enum Character {
@@ -98,6 +113,9 @@ impl Default for RestReminder {
         }
     }
 }
+pub(super) const EARPODS_MODEL_ID: &str = "earPods";
+pub(super) const BEIHAI_BEAR_MODEL_ID: &str = "beihaiBear";
+pub(super) const BUILTIN_HAT_ID: &str = "hat";
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -148,26 +166,114 @@ pub(super) struct Preferences {
     pub(super) keyboard_layout: KeyboardLayout,
     pub(super) update_mode: UpdateMode,
     pub(super) rest_reminder: RestReminder,
+    /// 帽子。加新帽子：这里加一个枚举项 + 前端 hat.ts 里画出来，就这两处。
+    pub(super) hat: HatId,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             character: Character::一二,
-            scale: 100,
+            // 小挂件形态：42% 尺寸，开按键投影和反向键鼠。
+            scale: 42,
             opacity: 100,
             always_on_top: true,
-            key_projection: false,
+            key_projection: true,
             #[cfg(windows)]
             power_saving: false,
             headphones: false,
             accessories: BTreeMap::new(),
-            devices_face_pet: false,
+            devices_face_pet: true,
             keyboard_layout: KeyboardLayout::default(),
             update_mode: UpdateMode::Auto,
             rest_reminder: RestReminder::default(),
+            hat: HatId::None,
         }
     }
+}
+
+/// 配饰表里的内置帽子记录 → 实际生效的帽子：关闭即不戴；开启时缺省/未知款式回落到皇上帽。
+pub(super) fn builtin_hat_from_accessory(state: &SavedAccessoryState) -> HatId {
+    if !state.enabled {
+        return HatId::None;
+    }
+    state
+        .variant
+        .as_deref()
+        .map(HatId::from_variant)
+        .filter(|hat| *hat != HatId::None)
+        .unwrap_or(HatId::Huangdi)
+}
+
+impl Preferences {
+    /// 当前生效的帽子：以配饰表（builtin:hat）为准，兼容只有旧 `hat` 字段的设置文件。
+    pub(super) fn effective_hat(&self) -> HatId {
+        self.accessories
+            .get(&format!("builtin:{BUILTIN_HAT_ID}"))
+            .map_or(self.hat, builtin_hat_from_accessory)
+    }
+}
+
+/// 耳机偏好 → (是否戴上, 配色, 型号)，和前端 accessories.ts 的 headphonePreference 对齐：
+/// 总开关、型号和 Max 配色存在 `builtin:airpodsMax`，北海巨熊的颜色单独记在
+/// `builtin:beihaiBear`；未知型号回退到 BearPods Max。
+pub(super) fn headphone_preference(prefs: &Preferences) -> (bool, String, String) {
+    let saved = prefs
+        .accessories
+        .get(&format!("builtin:{BUILTIN_AIRPODS_MAX_ID}"));
+    let model = saved
+        .and_then(|state| state.model.as_deref())
+        .filter(|model| {
+            matches!(
+                *model,
+                BUILTIN_AIRPODS_MAX_ID | EARPODS_MODEL_ID | BEIHAI_BEAR_MODEL_ID
+            )
+        })
+        .unwrap_or(BUILTIN_AIRPODS_MAX_ID);
+    let on = saved.map(|state| state.enabled).unwrap_or(prefs.headphones);
+    let color = if model == BEIHAI_BEAR_MODEL_ID {
+        prefs
+            .accessories
+            .get(&format!("builtin:{BEIHAI_BEAR_MODEL_ID}"))
+            .and_then(|state| state.variant.clone())
+    } else {
+        saved.and_then(|state| state.variant.clone())
+    };
+    (on, color.unwrap_or_default(), model.to_owned())
+}
+
+/// 帽子开关重新打开时选哪一款：优先上次选过的款式（关闭时配饰表仍保留 variant），
+/// 从未选过（或旧数据没有有效款式）就用第一个默认：皇上帽。
+pub(super) fn preferred_hat_style(preferences: &Preferences) -> HatId {
+    let remembered = preferences
+        .accessories
+        .get(&format!("builtin:{BUILTIN_HAT_ID}"))
+        .and_then(|state| state.variant.as_deref())
+        .map(HatId::from_variant)
+        .unwrap_or(HatId::None);
+    if remembered != HatId::None {
+        return remembered;
+    }
+    if preferences.hat != HatId::None {
+        return preferences.hat;
+    }
+    HatId::Huangdi
+}
+
+/// 把帽子写入配饰表并同步旧 `hat` 字段；关闭时保留已选款式方便再次戴上。
+pub(super) fn set_builtin_hat_accessory(preferences: &mut Preferences, hat: HatId) {
+    let entry = preferences
+        .accessories
+        .entry(format!("builtin:{BUILTIN_HAT_ID}"))
+        .or_default();
+    match hat {
+        HatId::None => entry.enabled = false,
+        other => {
+            entry.enabled = true;
+            entry.variant = Some(other.as_str().to_owned());
+        }
+    }
+    preferences.hat = hat;
 }
 
 #[derive(Clone, Deserialize)]
@@ -185,6 +291,7 @@ pub enum PreferenceChange {
     KeyboardLayout(KeyboardLayout),
     UpdateMode(UpdateMode),
     RestReminder(RestReminder),
+    Hat(HatId),
     #[cfg(target_os = "macos")]
     OverFullscreen(bool),
 }
@@ -387,6 +494,17 @@ impl SettingsFile {
         if saved.preferences.rest_reminder.minutes == 0 {
             saved.preferences.rest_reminder.minutes = RestReminder::default().minutes;
         }
+        // 旧设置文件只有 preferences.hat：迁移成 builtin:hat 配饰记录，并保持两个字段一致。
+        let hat_key = format!("builtin:{BUILTIN_HAT_ID}");
+        if saved.preferences.accessories.contains_key(&hat_key) {
+            let effective = saved.preferences.effective_hat();
+            saved.preferences.hat = effective;
+        } else {
+            let legacy = saved.preferences.hat;
+            if legacy != HatId::None {
+                set_builtin_hat_accessory(&mut saved.preferences, legacy);
+            }
+        }
         Self {
             path,
             saved,
@@ -421,7 +539,9 @@ mod tests {
         file.save().unwrap();
         file.saved.preferences.scale = 90;
         file.save().unwrap();
-        assert!(crate::atomic_file::rename_atomic_with_retry(&root.join("missing.tmp"), &path).is_err());
+        assert!(
+            crate::atomic_file::rename_atomic_with_retry(&root.join("missing.tmp"), &path).is_err()
+        );
         assert_eq!(SettingsFile::load(path.clone()).saved.preferences.scale, 90);
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();

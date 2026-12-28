@@ -22,7 +22,7 @@ use x11rb::{
 };
 
 use super::{MouseButton, PetAction};
-use crate::desktop::Desktop;
+use crate::desktop::{Desktop, InputMode};
 
 const EVENT_INTERVAL: Duration = Duration::from_millis(8);
 const MOUSE_INTERVAL: Duration = Duration::from_millis(16);
@@ -149,11 +149,11 @@ impl XInputConnection {
         let mut mouse = (0.0, 0.0);
         let mut mouse_activity = false;
         let mut last_mouse = Instant::now();
-        let mut enabled = desktop.input_enabled();
+        let mut mode = desktop.input_mode();
         while !stop.load(Ordering::Relaxed) {
-            let next_enabled = desktop.input_enabled();
-            if next_enabled != enabled {
-                enabled = next_enabled;
+            let next_mode = desktop.input_mode();
+            if next_mode != mode {
+                mode = next_mode;
                 mouse = (0.0, 0.0);
                 mouse_activity = false;
                 PetAction::Reset.emit(app);
@@ -166,7 +166,7 @@ impl XInputConnection {
                 if matches!(event, Event::Error(_)) {
                     return Err("XInput protocol error".into());
                 }
-                if !enabled {
+                if mode == InputMode::Off {
                     continue;
                 }
                 match event {
@@ -198,6 +198,8 @@ impl XInputConnection {
                         mouse_activity |= down;
                         if let Some(button) = mouse_button(raw.detail as i32) {
                             PetAction::MouseButton { button, down }.emit(app);
+                        } else if down && (4..=7).contains(&raw.detail) {
+                            super::stats::record(app, super::stats::Sample::Scroll);
                         } else if !down {
                             PetAction::Activity.emit(app);
                         }
@@ -205,7 +207,7 @@ impl XInputConnection {
                     _ => {}
                 }
             }
-            if enabled && mouse_activity && last_mouse.elapsed() >= MOUSE_INTERVAL {
+            if mode != InputMode::Off && mouse_activity && last_mouse.elapsed() >= MOUSE_INTERVAL {
                 PetAction::Mouse {
                     dx: mouse.0,
                     dy: mouse.1,

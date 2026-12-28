@@ -1,5 +1,12 @@
 #[cfg(any(windows, target_os = "macos"))]
+use crate::action_catalog::ActionCatalog;
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::atomic::Ordering;
+#[cfg(any(windows, target_os = "macos"))]
+use {
+    super::settings::{headphone_preference, preferred_hat_style},
+    crate::hat::HatId,
+};
 
 #[cfg(any(windows, target_os = "macos"))]
 use serde::Serialize;
@@ -7,9 +14,9 @@ use serde::Serialize;
 use tauri::AppHandle;
 #[cfg(windows)]
 use tauri::PhysicalPosition;
-use tauri::{async_runtime, Manager, WebviewWindow};
+use tauri::{async_runtime, Emitter, Manager, WebviewWindow};
 #[cfg(any(windows, target_os = "macos"))]
-use tauri::{Emitter, LogicalSize, State, WebviewWindowBuilder};
+use tauri::{LogicalSize, State, WebviewWindowBuilder};
 
 #[cfg(any(windows, target_os = "macos"))]
 use crate::character_packs::{CharacterSelection, MenuActionSummary};
@@ -151,9 +158,13 @@ pub async fn open_pet_menu(
     viewport_width: Option<f64>,
     viewport_height: Option<f64>,
 ) -> Result<(), String> {
-    if window.label() != "main" {
+    // 对方窗口右键：记下「给谁的」，菜单只显示互动项。主窗照旧。
+    let label = window.label().to_owned();
+    let peer_id = label.strip_prefix("peer-").map(str::to_owned);
+    if label != "main" && peer_id.is_none() {
         return Err("请从桌宠打开菜单".into());
     }
+    *lock_unpoisoned(&window.app_handle().state::<Desktop>().pet_menu_peer) = peer_id;
     async_runtime::spawn_blocking(move || {
         show_pet_menu(&window, x, y, viewport_width, viewport_height)
     })
@@ -205,13 +216,19 @@ fn show_pet_menu(
         LogicalPosition::new(origin.x + x, origin.y + y)
     };
 
-    let config = app
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
         .find(|w| w.label == "pet-menu")
-        .expect("pet menu config");
+        .expect("pet menu config")
+        .clone();
+    // 对方窗口的菜单只有两项，窗口按内容缩小，否则下面一大块空白。
+    if lock_unpoisoned(&desktop.pet_menu_peer).is_some() {
+        config.width = 180.0;
+        config.height = 76.0;
+    }
 
     #[cfg(windows)]
     let text_scale = windows_text_scale();
@@ -283,10 +300,15 @@ fn show_pet_menu(
 
     let menu = if let Some(existing) = existing {
         let _ = existing.emit("pet-menu-layout", expand_left);
+        // 窗口是复用的：上次是主窗菜单还是对方窗口菜单，前端靠 pet_menu_state 现查，
+        // 但它只在 focus 事件里查 —— 复用时窗口可能仍有焦点，focus 不再触发，
+        // 内容就停在上一次（实测：右键主窗后再右键对方窗口，弹的还是主菜单）。
+        // 所以显式通知一次，前端收到就重新 refresh。
+        let _ = existing.emit("pet-menu-opened", ());
         existing
     } else {
         desktop.pet_menu_focused.store(false, Ordering::Relaxed);
-        let builder = WebviewWindowBuilder::from_config(app, config)?;
+        let builder = WebviewWindowBuilder::from_config(app, &config)?;
         #[cfg(windows)]
         let builder = builder.owner(window)?;
         #[cfg(target_os = "macos")]
@@ -454,6 +476,7 @@ pub fn destroy_pet_menu(app: &AppHandle) {
     };
     let _guard = lock_unpoisoned(&desktop.pet_menu_window);
     *lock_unpoisoned(&desktop.pet_menu_anchor) = None;
+    *lock_unpoisoned(&desktop.pet_menu_peer) = None;
     desktop.pet_menu_layout_seq.fetch_add(1, Ordering::Relaxed);
     desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     if let Some(menu) = app.get_webview_window("pet-menu") {
@@ -461,6 +484,7 @@ pub fn destroy_pet_menu(app: &AppHandle) {
         #[cfg(not(target_os = "macos"))]
         let _ = menu.destroy();
     }
+    let _ = app.emit_to("main", "pet-menu-closed", ());
     #[cfg(windows)]
     windows_topmost::reassert_if_topmost_lost(app);
 }
@@ -501,15 +525,40 @@ pub(super) fn fit_menu_axis(anchor: f64, size: f64, start: f64, span: f64) -> f6
 #[cfg(any(windows, target_os = "macos"))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MenuHeadphones {
+    enabled: bool,
+    model: String,
+    color: String,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PetMenuState {
     paused: bool,
     character: Character,
+    /// 当前帽子（右键菜单「帽子」子菜单据此打勾）。
+    hat: HatId,
+    /// 帽子开关重新打开时要选的款式（上次选的；没选过为第一个默认皇上帽）。
+    hat_style: HatId,
+    /// 当前耳机偏好（右键菜单「耳机」子菜单据此打勾）。
+    headphones: MenuHeadphones,
+    /// 当前尺寸 / 透明度百分比（右键菜单「尺寸」「透明度」子菜单据此打勾）。
+    scale: u16,
+    opacity: u16,
+    /// 陪伴房间状态（右键菜单「房间」子菜单：输入框草稿 + 当前会话实际加入的房间）。中继未启动时为 None。
+    room: Option<crate::net::RoomMenuStatus>,
     selection: CharacterSelection,
     selection_version: u64,
     is_builtin: bool,
     theme: &'static str,
     switch_label: String,
     menu_actions: Vec<MenuActionSummary>,
+    ai_actions: Vec<MenuActionSummary>,
+    /// 非空 = 这次是从对方窗口打开的，只显示揉头 / 捏脸。
+    peer_id: Option<String>,
+    /// 那个对端的角色。菜单主题跟它走 —— 右键布布看到布布色，右键一二看到一二色。
+    peer_character: Option<String>,
     expand_left: bool,
     layout_seq: u64,
 }
@@ -517,6 +566,7 @@ pub struct PetMenuState {
 #[cfg(any(windows, target_os = "macos"))]
 #[tauri::command]
 pub fn pet_menu_state(
+    app: AppHandle,
     window: WebviewWindow,
     desktop: State<'_, Desktop>,
 ) -> Result<PetMenuState, String> {
@@ -524,19 +574,66 @@ pub fn pet_menu_state(
         return Err("窗口无权读取快捷菜单状态".into());
     }
     let meta = resolve_active_menu_metadata(&desktop);
+    // 一次拿锁，算完两个字段。同一个 std::sync::Mutex 在一个表达式里 lock 两次会死锁。
+    let (peer_id, peer_character) = {
+        let guard = lock_unpoisoned(&desktop.pet_menu_peer);
+        let id = guard.clone();
+        let character = id.as_deref().and_then(|id| {
+            app.try_state::<crate::net::Hub>()
+                .and_then(|hub| hub.peer_character(id))
+        });
+        (id, character)
+    };
+    let (character, hat, hat_style, scale, opacity, (hp_enabled, hp_color, hp_model)) = {
+        let file = lock_unpoisoned(&desktop.file);
+        let prefs = &file.saved.preferences;
+        (
+            prefs.character,
+            prefs.effective_hat(),
+            preferred_hat_style(prefs),
+            prefs.scale,
+            prefs.opacity,
+            headphone_preference(prefs),
+        )
+    };
+    let room = app
+        .try_state::<crate::net::Hub>()
+        .map(|hub| hub.room_menu_status());
     Ok(PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
-        character: Character::from_selection(&meta.selection)
-            .unwrap_or_else(|| lock_unpoisoned(&desktop.file).saved.preferences.character),
+        character: Character::from_selection(&meta.selection).unwrap_or(character),
+        hat,
+        hat_style,
+        headphones: MenuHeadphones {
+            enabled: hp_enabled,
+            model: hp_model,
+            color: hp_color,
+        },
+        scale,
+        opacity,
+        room,
         selection: meta.selection,
         selection_version: meta.selection_version,
         is_builtin: meta.is_builtin,
         theme: meta.theme,
         switch_label: meta.switch_label,
         menu_actions: meta.menu_actions,
+        ai_actions: app.state::<ActionCatalog>().ai_menu(),
+        peer_id,
+        peer_character,
         expand_left: desktop.pet_menu_expand_left.load(Ordering::Relaxed),
         layout_seq: desktop.pet_menu_layout_seq.load(Ordering::Relaxed),
     })
+}
+
+/// 右键菜单里的就地调整（帽子 / 耳机 / 尺寸 / 透明度）：只应用偏好，不关闭、不销毁菜单窗口。
+#[cfg(any(windows, target_os = "macos"))]
+#[tauri::command]
+pub fn apply_pet_menu_action(window: WebviewWindow, action: MenuAction) -> Result<(), String> {
+    if window.label() != "pet-menu" {
+        return Err("请从桌宠菜单操作".into());
+    }
+    run_menu_action(window.app_handle(), action)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -550,10 +647,20 @@ pub fn close_pet_menu(window: WebviewWindow, action: Option<MenuAction>) -> Resu
         desktop.pet_menu_focused.store(false, Ordering::Relaxed);
     }
     let _ = window.hide();
-    let result = if let Some(action) = action {
-        run_menu_action(&app, action)
-    } else {
-        Ok(())
+    // 打开时记下的「给谁的」用完即清，避免下一次菜单/关闭操作读到旧值。
+    let menu_peer = app
+        .try_state::<Desktop>()
+        .and_then(|desktop| lock_unpoisoned(&desktop.pet_menu_peer).take());
+    let mut action = action;
+    // 对方窗口菜单的点击不带 peer_id（前端不知道），从打开时记的那份补上。
+    if let Some(MenuAction::TouchPeer { peer_id, .. }) = &mut action {
+        *peer_id = menu_peer.unwrap_or_default();
+    }
+    let result = match action {
+        // 不是从对方窗口打开的菜单却收到 TouchPeer：忽略，别发空 id 出去。
+        Some(MenuAction::TouchPeer { peer_id, .. }) if peer_id.is_empty() => Ok(()),
+        Some(action) => run_menu_action(&app, action),
+        None => Ok(()),
     };
     async_runtime::spawn_blocking(move || destroy_pet_menu(&app));
     result
@@ -586,7 +693,9 @@ pub async fn open_pet_menu(
         .menu
         .clone();
     async_runtime::spawn_blocking(move || {
-        window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y))
+        let result = window.popup_menu_at(&menu, tauri::LogicalPosition::new(x, y));
+        let _ = window.emit("pet-menu-closed", ());
+        result
     })
     .await
     .map_err(|error| error.to_string())?

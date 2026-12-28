@@ -135,6 +135,12 @@ pub(super) fn set_visible(
             *lock_unpoisoned(&desktop.pending_suspend) = Some(handle);
         }
     }
+    // 对方窗口跟着主窗一起显隐，否则隐藏桌宠后它们还挂在桌面上。
+    crate::peer_windows::sync_peer_visibility(
+        window.app_handle(),
+        visible,
+        desktop.click_through.load(Ordering::Relaxed),
+    );
     sync_pass_through_hover(window.app_handle());
     let _ = window.emit("pet-input-enabled", desktop.input_enabled());
     if let Some(items) = desktop.tray_items.get() {
