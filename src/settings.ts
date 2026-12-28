@@ -1,17 +1,11 @@
 import './settings.css';
 import { loadAiSettings } from './aiSettings';
+import { startStatsPanel } from './statsPanel';
 import {
-  BEIHAI_BEAR_COLORS,
-  BEIHAI_BEAR_MODEL_ID,
-  BEIHAI_COLOR_KEY,
-  BUILTIN_AIRPODS_MAX_ID,
-  EARPODS_MODEL_ID,
   accessoryStorageKey,
-  builtinAccessoriesFor,
-  resolveBeihaiBearColor,
   type SavedAccessoryState,
 } from './accessories';
-import { BUILTIN_PACK_ID, legacyCharacterToRef, refToLegacyCharacter } from './characters/builtin/catalog';
+import { BUILTIN_PACK_ID, legacyCharacterToRef } from './characters/builtin/catalog';
 import { sameCharacterRef } from './characters/catalog';
 import type { AccessorySummary, CharacterRef, MemberSummary, PackSummary } from './characters/types';
 import {
@@ -32,20 +26,19 @@ import {
   type UpdateMode,
 } from './desktopApi';
 import { defaultKeyboardLayout, isKeyboardLayout } from './keyboard';
+import { DOWNLOAD_URL, copyDownloadLink } from './shareLink';
 
 const form = document.querySelector<HTMLFormElement>('#settings')!;
 const fields = document.querySelector<HTMLFieldSetElement>('#settings-fields')!;
 const status = document.querySelector<HTMLParagraphElement>('#settings-status')!;
 const appVersionLabel = document.querySelector<HTMLSpanElement>('#app-version')!;
 const updateCheckAction = document.querySelector<HTMLButtonElement>('#update-check-action')!;
+const shareAppAction = document.querySelector<HTMLButtonElement>('#share-app-action')!;
+const shareLinkUrl = document.querySelector<HTMLElement>('#share-link-url')!;
+const openDownloadPageAction = document.querySelector<HTMLButtonElement>('#open-download-page')!;
 const updateCheckLatest = document.querySelector<HTMLSpanElement>('#update-check-latest')!;
 const updateMessage = document.querySelector<HTMLParagraphElement>('#update-message')!;
 const updateModeSelect = document.querySelector<HTMLSelectElement>('#update-mode')!;
-const ranges = (['scale', 'opacity'] as const).map((kind) => ({
-  kind,
-  input: document.querySelector<HTMLInputElement>(`#pet-${kind}`)!,
-  output: document.querySelector<HTMLOutputElement>(`#${kind}-value`)!,
-}));
 const deviceDirection = document.querySelector<HTMLSelectElement>('#device-direction')!;
 const keyboardLayout = document.querySelector<HTMLSelectElement>('#keyboard-layout')!;
 const powerSaving = document.querySelector<HTMLDivElement>('#power-saving')!;
@@ -70,11 +63,15 @@ const restReminderMinutes = document.querySelector<HTMLInputElement>('#rest-remi
 const restReminderCondition = document.querySelector<HTMLSelectElement>('#rest-reminder-condition')!;
 const restReminderRule = document.querySelector<HTMLParagraphElement>('#rest-reminder-rule')!;
 const characterPacksPanel = document.querySelector<HTMLElement>('#character-packs-panel')!;
+const appearanceSection = document.querySelector<HTMLElement>('#appearance-section')!;
 const appearanceAccessories = document.querySelector<HTMLDivElement>('#appearance-accessories')!;
 const importPackAction = document.querySelector<HTMLButtonElement>('#import-pack-action')!;
 const switchBuiltinAction = document.querySelector<HTMLButtonElement>('#switch-builtin-action')!;
 const packStatus = document.querySelector<HTMLParagraphElement>('#pack-status')!;
 const characterPackList = document.querySelector<HTMLUListElement>('#character-pack-list')!;
+/** 外置角色包设置暂不对用户开放：设置页里整块隐藏（含外置角色包自定义配饰）。 */
+const EXTERNAL_PACK_SETTINGS_ENABLED = false;
+
 const linuxInputLabels: Record<LinuxInputStatus, string> = {
   running: 'X11 全局键鼠同步已就绪，可通过桌宠右键菜单暂停。',
   wayland: '当前为 Wayland 会话，仅响应桌宠窗口内的键鼠。要在其他应用输入时同步动作，请注销后在登录界面选择「Ubuntu on Xorg」。窗口置顶和位置恢复也可能受 Wayland 限制。',
@@ -108,9 +105,14 @@ let targetEventSeq = 0;
 let activeSelectionVersion = 0;
 let packBusy = false;
 let savedAccessories: Record<string, SavedAccessoryState> = {};
-let savedLegacyHeadphones = false;
 
 function showPackStatus(message: string, tone: 'info' | 'error' = 'info'): void {
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    packStatus.textContent = '';
+    packStatus.hidden = true;
+    delete packStatus.dataset.tone;
+    return;
+  }
   if (!message) {
     packStatus.textContent = '';
     delete packStatus.dataset.tone;
@@ -167,19 +169,13 @@ function displayedSelection(): CharacterRef {
   return targetSelection ?? activeSelection;
 }
 
-function syncBuiltinRadios(): void {
-  const displayed = displayedSelection();
-  const legacy = refToLegacyCharacter(displayed);
-  for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"][name="character"]')) {
-    input.checked = legacy !== undefined && input.value === legacy;
-  }
-  switchBuiltinAction.hidden = displayed.packId === BUILTIN_PACK_ID;
+function syncSwitchBuiltin(): void {
+  switchBuiltinAction.hidden = displayedSelection().packId === BUILTIN_PACK_ID;
 }
 
 function activeMemberAccessories(): readonly AccessorySummary[] {
-  if (activeSelection.packId === BUILTIN_PACK_ID) {
-    return builtinAccessoriesFor(refToLegacyCharacter(activeSelection) ?? '一二');
-  }
+  // 内置角色的耳机/帽子/尺寸/透明度都在桌宠右键菜单里配置，设置页只保留外置角色包自定义的配饰。
+  if (activeSelection.packId === BUILTIN_PACK_ID) return [];
   const pack = installedPacks.find((p) => p.id === activeSelection.packId);
   const member = pack?.members.find((m) => m.id === activeSelection.memberId);
   return member?.accessories ?? [];
@@ -189,9 +185,6 @@ function savedAccessoryStateFor(accessory: AccessorySummary): SavedAccessoryStat
   const key = accessoryStorageKey(activeSelection.packId, activeSelection.memberId, accessory.id);
   const saved = savedAccessories[key];
   if (saved) return saved;
-  if (activeSelection.packId === BUILTIN_PACK_ID && accessory.id === BUILTIN_AIRPODS_MAX_ID) {
-    return { enabled: savedLegacyHeadphones };
-  }
   return { enabled: accessory.defaultEnabled === true };
 }
 
@@ -202,25 +195,39 @@ function commitAccessoryChange(
   explicitVariant?: string,
 ): void {
   const key = accessoryStorageKey(activeSelection.packId, activeSelection.memberId, accessoryId);
-  const update = {
+  const prev = savedAccessories[key];
+  const variant = explicitVariant ?? prev?.variant;
+  const update: Partial<SavedAccessoryState> = {
     enabled,
     ...(explicitModel !== undefined ? { model: explicitModel } : {}),
-    ...(explicitVariant !== undefined ? { variant: explicitVariant } : {}),
+    ...(variant !== undefined ? { variant } : {}),
   };
   savedAccessories = { ...savedAccessories, [key]: { ...savedAccessories[key], ...update } };
-  if (activeSelection.packId === BUILTIN_PACK_ID && accessoryId === BUILTIN_AIRPODS_MAX_ID) {
-    savedLegacyHeadphones = enabled;
-  }
   renderAppearanceAccessories();
   saving = saving.then(async () => {
-    await savePreference({ kind: 'accessory', value: { accessoryId, ...update } });
+    await savePreference({
+      kind: 'accessory',
+      value: {
+        accessoryId,
+        enabled,
+        ...(explicitModel !== undefined ? { model: explicitModel } : {}),
+        ...(explicitVariant !== undefined ? { variant: explicitVariant } : {}),
+      },
+    });
   });
 }
 
 function renderAppearanceAccessories(): void {
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    appearanceAccessories.replaceChildren();
+    appearanceAccessories.hidden = true;
+    appearanceSection.hidden = true;
+    return;
+  }
   const accessories = activeMemberAccessories();
   appearanceAccessories.replaceChildren();
   appearanceAccessories.hidden = accessories.length === 0;
+  appearanceSection.hidden = accessories.length === 0;
   if (!accessories.length) return;
 
   for (const acc of accessories) {
@@ -228,13 +235,8 @@ function renderAppearanceAccessories(): void {
     const enabled = state.enabled === true;
     const models = acc.models ?? [];
     const resolvedModel = models.find((m) => m.id === state.model)?.id ?? acc.defaultModel ?? models[0]?.id;
-    const headphoneModel = activeSelection.packId === BUILTIN_PACK_ID && acc.id === BUILTIN_AIRPODS_MAX_ID
-      ? resolvedModel : undefined;
-    const bear = headphoneModel === BEIHAI_BEAR_MODEL_ID;
-    const variants = bear ? BEIHAI_BEAR_COLORS : headphoneModel === EARPODS_MODEL_ID ? [] : acc.variants ?? [];
-    const resolvedVariant = bear
-      ? resolveBeihaiBearColor(refToLegacyCharacter(activeSelection) ?? '一二', savedAccessories[BEIHAI_COLOR_KEY]?.variant)
-      : variants.find((v) => v.id === state.variant)?.id ?? acc.defaultVariant ?? variants[0]?.id;
+    const variants = acc.variants ?? [];
+    const resolvedVariant = variants.find((v) => v.id === state.variant)?.id ?? acc.defaultVariant ?? variants[0]?.id;
     const hasSubOptions = models.length > 0 || variants.length > 0;
 
     const block = document.createElement('div');
@@ -280,9 +282,10 @@ function renderAppearanceAccessories(): void {
       }
 
       if (variants.length > 0) {
+        const variantLabel = acc.variantLabel ?? '颜色';
         const variantRow = document.createElement('label');
         variantRow.className = 'switch-row';
-        variantRow.append(document.createTextNode('颜色'));
+        variantRow.append(document.createTextNode(variantLabel));
 
         const controlWrap = document.createElement('span');
         controlWrap.className = 'accessory-select-wrap';
@@ -297,7 +300,7 @@ function renderAppearanceAccessories(): void {
 
         const select = document.createElement('select');
         select.dataset.accessoryVariant = acc.id;
-        select.setAttribute('aria-label', `${acc.label}颜色`);
+        select.setAttribute('aria-label', `${acc.label}${variantLabel}`);
         for (const v of variants) {
           const opt = document.createElement('option');
           opt.value = v.id;
@@ -306,7 +309,7 @@ function renderAppearanceAccessories(): void {
           select.append(opt);
         }
         select.addEventListener('change', () => {
-          commitAccessoryChange(bear ? BEIHAI_BEAR_MODEL_ID : acc.id, true, undefined, select.value);
+          commitAccessoryChange(acc.id, true, undefined, select.value);
         });
         controlWrap.append(select);
         variantRow.append(controlWrap);
@@ -321,7 +324,13 @@ function renderAppearanceAccessories(): void {
 }
 
 function renderCharacterPacks(): void {
-  syncBuiltinRadios();
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    characterPacksPanel.hidden = true;
+    characterPackList.replaceChildren();
+    renderAppearanceAccessories();
+    return;
+  }
+  syncSwitchBuiltin();
   renderAppearanceAccessories();
   characterPackList.replaceChildren();
   if (!installedPacks.length) {
@@ -393,6 +402,10 @@ function renderCharacterPacks(): void {
 
 async function refreshInstalledPacks(): Promise<void> {
   if (!tauri) return;
+  if (!EXTERNAL_PACK_SETTINGS_ENABLED) {
+    characterPacksPanel.hidden = true;
+    return;
+  }
   try {
     installedPacks = await tauri.core.invoke<PackSummary[]>('list_character_packs');
     renderCharacterPacks();
@@ -526,12 +539,6 @@ async function runUpdateCheck(): Promise<void> {
   }
 }
 
-function displayPercentage(input: HTMLInputElement, output: HTMLOutputElement): void {
-  const label = `${input.value}%`;
-  output.value = label;
-  input.setAttribute('aria-valuetext', label);
-}
-
 function displayAutostart(enabled: boolean, gameModeState: boolean | undefined): void {
   autostartEnabled = enabled;
   autostartGameMode = gameModeState;
@@ -564,14 +571,10 @@ function displayRestReminder(preferences: RestReminderPreferences): void {
 }
 
 function displayPreferences(preferences: PetPreferences, overFullscreen?: boolean): void {
-  for (const { kind, input, output } of ranges) {
-    input.value = String(preferences[kind]);
-    displayPercentage(input, output);
-  }
   deviceDirection.value = String(preferences.devicesFacePet);
   keyboardLayout.value = isKeyboardLayout(preferences.keyboardLayout)
     ? preferences.keyboardLayout : defaultKeyboardLayout;
-  updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'manual';
+  updateModeSelect.value = isUpdateMode(preferences.updateMode) ? preferences.updateMode : 'auto';
   macosOverFullscreen.hidden = overFullscreen === undefined;
   powerSaving.hidden = preferences.powerSaving === undefined;
   for (const input of form.querySelectorAll<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')) {
@@ -591,7 +594,6 @@ function displayPreferences(preferences: PetPreferences, overFullscreen?: boolea
     const value = preferences[input.name as keyof PetPreferences];
     input.checked = input.type === 'radio' ? input.value === String(value) : value === true;
   }
-  savedLegacyHeadphones = preferences.headphones === true;
   savedAccessories = { ...(preferences.accessories ?? {}) };
   renderAppearanceAccessories();
   savedRestReminder = preferences.restReminder ?? defaultRestReminder;
@@ -610,7 +612,7 @@ async function loadSettings(): Promise<void> {
     showError('请从桌宠打开设置。');
     return;
   }
-  characterPacksPanel.hidden = false;
+  characterPacksPanel.hidden = !EXTERNAL_PACK_SETTINGS_ENABLED;
   try {
     const {
       appVersion,
@@ -632,7 +634,7 @@ async function loadSettings(): Promise<void> {
     targetSelection = pendingCharacterSelection ?? null;
     activeSelectionVersion = selectionVersion ?? 0;
     displayPreferences(preferences, overFullscreen);
-    syncBuiltinRadios();
+    syncSwitchBuiltin();
     displayAutostart(autostart, autostartGameModeEnabled);
     displayMacosInput(macosInput);
     gameMode.hidden = gameModeEnabled === undefined;
@@ -640,12 +642,13 @@ async function loadSettings(): Promise<void> {
     gameModeActive.hidden = gameModeEnabled !== true;
     linuxInputStatus.hidden = linuxInput === undefined;
     linuxInputStatus.textContent = linuxInput === undefined ? '' : linuxInputLabels[linuxInput];
-    if (selectionFallbackReason) {
+    if (selectionFallbackReason && EXTERNAL_PACK_SETTINGS_ENABLED) {
       showPackStatus(selectionFallbackReason, 'error');
     }
-    await refreshInstalledPacks();
+    if (EXTERNAL_PACK_SETTINGS_ENABLED) await refreshInstalledPacks();
     fields.disabled = false;
     void loadAiSettings();
+    startStatsPanel();
   } catch (error) {
     showError('读取设置失败。', error);
   }
@@ -729,8 +732,6 @@ function preferenceFor(input: EventTarget | null): PreferenceChange | undefined 
   }
   if (!(input instanceof HTMLInputElement)) return;
   switch (input.name) {
-    case 'character':
-      return { kind: 'character', value: input.value === '布布' ? '布布' : '一二' };
     case 'alwaysOnTop':
     case 'keyProjection':
     case 'powerSaving':
@@ -792,28 +793,38 @@ async function savePreference(change: PreferenceChange): Promise<boolean> {
   }
 }
 
-for (const { kind, input, output } of ranges) {
-  let pending: number | undefined;
-  let queued = false;
-  input.addEventListener('input', () => {
-    displayPercentage(input, output);
-    pending = input.valueAsNumber;
-    if (queued) return;
-    queued = true;
-    saving = saving.then(async () => {
-      // 拖动快于设置更新时，跳过中间值，保留最后一次选择。
-      while (pending !== undefined) {
-        const value = pending;
-        pending = undefined;
-        await savePreference({ kind, value });
-      }
-      queued = false;
-    });
-  });
-}
-
 updateCheckAction.addEventListener('click', () => {
   void runUpdateCheck();
+});
+shareLinkUrl.textContent = DOWNLOAD_URL;
+let shareCopyBusy = false;
+let shareCopyResetTimer: number | undefined;
+shareAppAction.addEventListener('click', () => {
+  if (shareCopyBusy) return;
+  shareCopyBusy = true;
+  void copyDownloadLink().then((result) => {
+    shareCopyBusy = false;
+    if (result !== 'copied') {
+      showError('复制失败，请手动选中上面的链接复制。');
+      return;
+    }
+    status.textContent = '';
+    status.hidden = true;
+    shareAppAction.textContent = '已复制 ✓';
+    window.clearTimeout(shareCopyResetTimer);
+    shareCopyResetTimer = window.setTimeout(() => {
+      shareAppAction.textContent = '复制下载链接';
+    }, 1800);
+  });
+});
+openDownloadPageAction.addEventListener('click', () => {
+  if (!tauri) {
+    window.open(DOWNLOAD_URL, '_blank', 'noopener');
+    return;
+  }
+  void tauri.core.invoke('open_download_page').catch((error: unknown) => {
+    showError('打开下载页失败，请手动选中上面的链接复制。', error);
+  });
 });
 importPackAction.addEventListener('click', () => {
   void importPack();
@@ -822,12 +833,6 @@ switchBuiltinAction.addEventListener('click', () => {
   void activateCharacterSelection(legacyCharacterToRef('一二'));
 });
 
-// A selected radio can be clicked again while a handoff is in progress.
-form.addEventListener('click', event => {
-  const input = event.target;
-  if (!(input instanceof HTMLInputElement) || input.name !== 'character') return;
-  void activateCharacterSelection(legacyCharacterToRef(input.value === '布布' ? '布布' : '一二'));
-});
 form.addEventListener('submit', (event) => event.preventDefault());
 form.addEventListener('change', (event) => {
   if (event.target === restReminderEnabled || event.target === restReminderMinutes || event.target === restReminderCondition) {
@@ -850,13 +855,6 @@ form.addEventListener('change', (event) => {
   }
   const change = preferenceFor(event.target);
   if (!change) return;
-  if (change.kind === 'character') {
-    const target = legacyCharacterToRef(change.value);
-    if (!sameCharacterRef(displayedSelection(), target)) {
-      void activateCharacterSelection(target);
-    }
-    return;
-  }
   saving = saving.then(async () => {
     const ok = await savePreference(change);
     if (!ok && change.kind === 'powerSaving' && powerSavingInput.checked === change.value) {
@@ -869,7 +867,6 @@ form.addEventListener('change', (event) => {
 });
 
 void tauri?.window.getCurrentWindow().listen<PetPreferences>('pet-preferences', ({ payload }) => {
-  savedLegacyHeadphones = payload.headphones === true;
   savedAccessories = { ...(payload.accessories ?? {}) };
   renderAppearanceAccessories();
 }).catch(console.error);
