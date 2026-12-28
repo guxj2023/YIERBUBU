@@ -674,6 +674,27 @@ function drawMoyuTitle(ctx: CanvasRenderingContext2D, opacity: number, variant: 
   ctx.restore();
 }
 
+// 摸鱼原画（240×240）是「朝右、逆时针歪头」画的，再经 positionMirroredArtwork 镜像成画面里的朝左。
+// 帽子不能直接沿用这个镜像矩阵：镜像会把帽子的 yaw 翻成朝右，也会丢掉原画里歪头的角度。
+// 这里按画面朝向重建一份不镜像的头部锚点：中心取真实头形 headFillPath 的包围盒，倾角取双眼
+// 连线的顺时针 7.2°（原画 (81,112)→(144,104) 镜像后斜率翻正），帽子就能跟着脸一起歪头。
+// 摸鱼时脸是正对观众的（五官对称、没有 3/4 侧转），所以调用方 hatYaw 取 0，朝向由这里负责。
+const fishingHeadCenter = { x: 98.6, y: 93.25 };
+const fishingHeadTiltDeg = 7.2;
+
+function fishingHatSpace(sceneTransform: DOMMatrix): { path: Path2D; transform: DOMMatrix } {
+  const centerX = fishingX + frameSize * fishingScale - fishingHeadCenter.x * fishingScale;
+  const centerY = fishingY + fishingHeadCenter.y * fishingScale;
+  return {
+    path: headFillPath,
+    transform: sceneTransform
+      .translate(centerX, centerY)
+      .rotate(fishingHeadTiltDeg)
+      .scale(fishingScale, fishingScale)
+      .translate(-fishingHeadCenter.x, -fishingHeadCenter.y),
+  };
+}
+
 export function drawFishingFrame(
   ctx: CanvasRenderingContext2D,
   character: Character,
@@ -682,6 +703,7 @@ export function drawFishingFrame(
 ): HeadHitArea {
   const { pose, fish, eyeOpen, titleVariant, underArcAlpha } = patPoseAt(elapsedMs);
   ctx.save();
+  const sceneTransform = ctx.getTransform();
   positionMirroredArtwork(ctx);
   const transform = ctx.getTransform();
 
@@ -710,7 +732,7 @@ export function drawFishingFrame(
 
   // 5. 左侧竖排「摸鱼中…」双帧抖动童趣手写字（带白边）
   drawMoyuTitle(ctx, titleOpacity, titleVariant);
-  return { path: head, transform };
+  return { path: head, transform, hatSpace: fishingHatSpace(sceneTransform) };
 }
 
 export function deskBackY(x: number): number {

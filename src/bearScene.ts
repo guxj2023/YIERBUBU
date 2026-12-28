@@ -66,6 +66,7 @@ interface SweatMotion {
 }
 
 export interface HeadHitArea {
+  hatSpace?: import('./hat').HatSpace;
   path: Path2D;
   cheek?: Path2D;
   transform: DOMMatrix;

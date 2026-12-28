@@ -118,6 +118,8 @@ export interface AccessorySummary {
   readonly defaultModel?: string;
   readonly models?: readonly AccessoryModelSummary[];
   readonly defaultVariant?: string;
+  /** 变体下拉的文案，缺省为「颜色」（帽子用「款式」）。 */
+  readonly variantLabel?: string;
   readonly variants?: readonly AccessoryVariantSummary[];
 }
 
@@ -154,6 +156,7 @@ export interface HitRegion {
   readonly path: Path2D;
   readonly transform: DOMMatrix;
   readonly fillRule?: CanvasFillRule;
+  readonly hatSpace?: import('../hat').HatSpace;
 }
 
 export type DeviceThemePreset = 'warm' | 'cool';
@@ -265,6 +268,8 @@ export interface MemberFrame {
   readonly deskIdle?: unknown;
   readonly fishing?: FrameFishingMotion | null;
   readonly sceneOffsetY?: number;
+  /** 内置角色的帽子（对外形象的一部分）。外部角色包忽略。 */
+  readonly hat?: string;
   readonly transition?: MemberTransitionFrame | null;
   readonly activeAction?: ActiveActionFrame | null;
   readonly headphones?: FrameHeadphonesState | null;
