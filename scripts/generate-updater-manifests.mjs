@@ -21,6 +21,7 @@ function printUsage() {
   --notes-file <path>    从文件读取更新说明（优先于 --notes）
   --github-repo <o/r>    GitHub 仓库（默认 RedIce007/YIERBUBU）
   --gitcode-repo <o/r>   GitCode 仓库（默认 RedIce007/YIERBUBU）
+  --min-supported <x.y.z> 最低支持版本（可选）：当前版本低于它的客户端会被强制更新
   --sync-repo            同时把 latest-gitcode.json 写入仓库 updater/latest-gitcode.json
   --allow-partial        允许仅包含部分平台产物（默认要求三端齐全）
   -h, --help             显示帮助
@@ -37,6 +38,7 @@ function parseArgs(argv) {
     notesFile: '',
     githubRepo: 'RedIce007/YIERBUBU',
     gitcodeRepo: 'RedIce007/YIERBUBU',
+    minSupported: '',
     syncRepo: false,
     allowPartial: false,
   };
@@ -80,6 +82,9 @@ function parseArgs(argv) {
           break;
         case '--gitcode-repo':
           args.gitcodeRepo = value;
+          break;
+        case '--min-supported':
+          args.minSupported = value;
           break;
         default:
           throw new Error(`未知参数: ${arg}`);
@@ -125,7 +130,7 @@ function findArtifactPair(files, matcher, label) {
   };
 }
 
-function buildManifest({ version, notes, pubDate, pairs, buildUrl }) {
+function buildManifest({ version, notes, pubDate, pairs, buildUrl, minSupported }) {
   const platforms = {};
   if (pairs.windows) {
     platforms['windows-x86_64'] = {
@@ -151,6 +156,7 @@ function buildManifest({ version, notes, pubDate, pairs, buildUrl }) {
     version,
     notes,
     pub_date: pubDate,
+    ...(minSupported ? { minSupportedVersion: minSupported } : {}),
     platforms,
   };
 }
@@ -177,6 +183,11 @@ function main() {
   const notes = args.notesFile
     ? fs.readFileSync(path.resolve(args.notesFile), 'utf8').trim()
     : args.notes.trim();
+  const minSupportedRaw = args.minSupported.trim().replace(/^v/i, '');
+  if (minSupportedRaw && !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(minSupportedRaw)) {
+    throw new Error(`--min-supported 需要 x.y.z 形式的 SemVer 版本号，收到: ${args.minSupported}`);
+  }
+  const minSupported = minSupportedRaw;
 
   const files = walkFiles(inputDir);
   const pairs = {
@@ -203,6 +214,7 @@ function main() {
     notes,
     pubDate,
     pairs,
+    minSupported,
     buildUrl: (fileName) =>
       `https://github.com/${args.githubRepo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(fileName)}`,
   });
@@ -211,6 +223,7 @@ function main() {
     notes,
     pubDate,
     pairs,
+    minSupported,
     buildUrl: (fileName) =>
       `https://gitcode.com/api/v5/repos/${args.gitcodeRepo}/releases/${encodeURIComponent(tag)}/attach_files/${encodeURIComponent(fileName)}/download`,
   });
@@ -225,6 +238,10 @@ function main() {
 
   console.log(`已生成 GitHub 清单:  ${githubOut}`);
   console.log(`已生成 GitCode 清单: ${gitcodeOut}`);
+  if (minSupported) {
+    console.log(`强制更新门槛: 当前版本低于 ${minSupported} 的客户端必须更新`);
+  }
+
 
   if (args.syncRepo) {
     const repoGitcodePath = path.join(repoRoot, 'updater', 'latest-gitcode.json');

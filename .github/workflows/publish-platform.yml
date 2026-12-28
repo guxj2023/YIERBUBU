@@ -1,0 +1,42 @@
+name: Publish signed platform
+
+on:
+  workflow_call:
+    inputs:
+      platform:
+        type: string
+        required: true
+      notes:
+        type: string
+        default: ''
+      min_supported:
+        type: string
+        default: ''
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-signed-installers
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install signature verifier
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y minisign
+      - name: Verify tagged build and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLATFORM: ${{ inputs.platform }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          MIN_SUPPORTED: ${{ inputs.min_supported }}
+        run: bash scripts/publish-platform.sh
