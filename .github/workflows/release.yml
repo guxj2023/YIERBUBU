@@ -2,33 +2,64 @@ name: Release Installers
 
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ['v*']
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version without leading v (e.g. 0.3.0)'
-        type: string
-        required: true
-      notes:
-        description: 'Release notes (optional)'
+        description: '已有版本标签（留空仅构建当前分支）'
         type: string
         default: ''
-      min_supported:
-        description: 'Minimum supported version; clients below it are forced to update (e.g. 0.4.0, optional)'
+      platforms:
+        description: '平台（windows、linux、macos 用英文逗号分隔，或 all）'
         type: string
-        default: ''
+        default: all
+      macos_runner:
+        description: 'macOS 构建机（两者均构建通用包）'
+        type: choice
+        options: [arm64, intel]
+        default: arm64
+      publish:
+        description: '只给当前最新版补发缺失的平台'
+        type: boolean
+        default: false
 
 permissions:
-  contents: write
-  actions: read
+  contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.select.outputs.sha }}
+      tag: ${{ steps.select.outputs.tag }}
+      runner: ${{ steps.select.outputs.runner }}
+      windows: ${{ steps.select.outputs.windows }}
+      macos: ${{ steps.select.outputs.macos }}
+      linux: ${{ steps.select.outputs.linux }}
+      publish: ${{ steps.select.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          PLATFORMS: ${{ inputs.platforms }}
+          MAC_RUNNER: ${{ inputs.macos_runner }}
+          PUBLISH: ${{ inputs.publish }}
+        run: node scripts/release-plan.mjs ci
+
   build-windows:
+    needs: plan
+    if: needs.plan.outputs.windows == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -47,21 +78,11 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Sync version from release tag
+      - name: Verify version
         shell: bash
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
-        run: |
-          set -euo pipefail
-          version="$VERSION"
-          version="${version#v}"
-          current_version="$(node -p "require('./package.json').version")"
-          if [ "$version" = "$current_version" ]; then
-            echo "package.json already at ${version}; skipping version bump"
-          else
-            node scripts/bump-version.mjs --version "$version"
-          fi
-          node scripts/check-versions.mjs --tag "v$version"
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: node scripts/check-versions.mjs --tag "${TAG:-v$(node -p "require('./package.json').version")}"
 
       - name: Build Windows NSIS installer
         shell: pwsh
@@ -100,19 +121,22 @@ jobs:
 
   build-macos:
     name: Build macOS universal DMG
-    # arm64 公共 runner（macos-latest）近期排队很久甚至抢不到；universal 构建在 Intel runner 上交叉编译即可。
-    runs-on: macos-15-intel
+    needs: plan
+    if: needs.plan.outputs.macos == 'true'
+    runs-on: ${{ needs.plan.outputs.runner }}
     env:
-      # 用和本地开发同一个自签名证书（YIERBUBU Dev）签名：macOS 的「输入监控」等 TCC 授权
-      # 按 designated requirement（bundle id + 证书叶子哈希）记忆，证书不变，自动更新换包后
-      # 权限不会掉。没配 APPLE_CERTIFICATE secret 时不设 identity，退回 Tauri 默认签名。
-      # 注意：不能用 Tauri 的 APPLE_CERTIFICATE 自动导入——它只识别 Apple 前缀证书，
-      # 自签名 "YIERBUBU Dev" 会 ResolveSigningIdentity 失败。下面步骤手动导入临时 keychain。
-      APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_CERTIFICATE != '' && 'YIERBUBU Dev' || '' }}
-
+      APPLE_SIGNING_IDENTITY: YIERBUBU Dev
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - name: Use the selected source with the current packaging script
+        env:
+          SHA: ${{ needs.plan.outputs.sha }}
+        run: |
+          cp scripts/build-macos.sh "$RUNNER_TEMP/build-macos.sh"
+          if [[ "$SHA" != "$(git rev-parse HEAD)" ]]; then
+            git fetch --no-tags --depth=1 origin "$SHA"
+            git checkout --detach "$SHA"
+          fi
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -140,10 +164,7 @@ jobs:
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [[ -z "${APPLE_CERTIFICATE_B64:-}" ]]; then
-            echo "No APPLE_CERTIFICATE secret; skipping import"
-            exit 0
-          fi
+          test -n "$APPLE_CERTIFICATE_B64"
           keychain="$RUNNER_TEMP/yierbubu-signing.keychain-db"
           password="yierbubu-ci"
           cert="$RUNNER_TEMP/yierbubu-dev.p12"
@@ -159,122 +180,63 @@ jobs:
           rm -f "$cert"
           security find-identity -v -p codesigning "$keychain"
 
-      - name: Sync version from release tag
-        shell: bash
+      - name: Build and verify universal macOS packages
         env:
-          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || inputs.version }}
-        run: |
-          set -euo pipefail
-          version="$VERSION"
-          version="${version#v}"
-          current_version="$(node -p "require('./package.json').version")"
-          if [ "$version" = "$current_version" ]; then
-            echo "package.json already at ${version}; skipping version bump"
-          else
-            node scripts/bump-version.mjs --version "$version"
-          fi
-          node scripts/check-versions.mjs --tag "v$version"
-
-      # Only ship a universal (arm64 + x86_64) build for macOS.
-      - name: Build universal app bundle
-        shell: bash
-        env:
+          TAG: ${{ needs.plan.outputs.tag }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
-          set -euo pipefail
-          if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-            security unlock-keychain -p "yierbubu-ci" "$RUNNER_TEMP/yierbubu-signing.keychain-db"
-          fi
-          if [[ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
-            npm run tauri:build -- --target universal-apple-darwin --bundles app --config src-tauri/tauri.updater.conf.json -- --locked
-          else
-            npm run tauri:build -- --target universal-apple-darwin --bundles app -- --locked
-          fi
+          bash "$RUNNER_TEMP/build-macos.sh" "${TAG:-v$(node -p "require('./package.json').version")}" "$PWD/release-assets"
 
-      - name: Verify universal binary
-        shell: bash
-        run: |
-          set -euo pipefail
-          binary="src-tauri/target/universal-apple-darwin/release/bundle/macos/YIERBUBU.app/Contents/MacOS/yierbubu"
-          archs="$(lipo -archs "${binary}")"
-          echo "${binary}: ${archs}"
-          for arch in x86_64 arm64; do
-            if ! grep -qw "${arch}" <<<"${archs}"; then
-              echo "::error::Universal binary is missing ${arch}"
-              exit 1
-            fi
-          done
-
-      # 签名身份变了 TCC 授权就会失效，所以这里把 identity / designated requirement 打出来并卡住回归。
-      - name: Verify macOS code signature
-        shell: bash
-        run: |
-          set -euo pipefail
-          app="src-tauri/target/universal-apple-darwin/release/bundle/macos/YIERBUBU.app"
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dvvv "$app" 2>&1 | grep -E "Identifier=|Authority=|TeamIdentifier=" || true
-          codesign -d -r- "$app" 2>&1 | tail -n 1
-          if [[ -n "${APPLE_SIGNING_IDENTITY:-}" ]]; then
-            codesign -dvvv "$app" 2>&1 | grep -q "Authority=${APPLE_SIGNING_IDENTITY}" \
-              || { echo "::error::macOS app is not signed with ${APPLE_SIGNING_IDENTITY}"; exit 1; }
-          fi
-
-      # hdiutil occasionally fails because the volume is busy; retry once.
-      - name: Build universal DMG
-        shell: bash
-        run: |
-          npx tauri bundle --bundles dmg --target universal-apple-darwin \
-            || npx tauri bundle --bundles dmg --target universal-apple-darwin
-
-      - name: Collect DMG and checksum
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p release-assets
-          dmg_path="$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -type f -name '*_universal.dmg' | head -n 1)"
-          if [[ -z "${dmg_path}" ]]; then
-            echo "::error::Universal DMG not found under src-tauri/target/universal-apple-darwin/release/bundle/dmg/"
-            exit 1
-          fi
-
-          cp "${dmg_path}" "release-assets/$(basename "${dmg_path}")"
-          updater_tar="$(find src-tauri/target/universal-apple-darwin/release/bundle/macos -type f -name '*.app.tar.gz' | head -n 1 || true)"
-          if [[ -n "${updater_tar}" ]]; then
-            dmg_stem="$(basename "${dmg_path}" .dmg)"
-            target_tar="release-assets/${dmg_stem}.app.tar.gz"
-            cp "${updater_tar}" "${target_tar}"
-            if [[ -f "${updater_tar}.sig" ]]; then
-              cp "${updater_tar}.sig" "${target_tar}.sig"
-            fi
-          fi
-          (
-            cd release-assets
-            shasum -a 256 *.dmg > SHA256SUMS-macos.txt
-          )
-          ls -l release-assets
-
-      - name: Upload macOS DMG artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: yierbubu-macos-universal-dmg
           path: release-assets/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: plan
+    if: needs.plan.outputs.linux == 'true'
+    uses: ./.github/workflows/linux.yml
+    with:
+      sha: ${{ needs.plan.outputs.sha }}
+      tag: ${{ needs.plan.outputs.tag }}
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   publish-windows:
-    needs: build-windows
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, build-windows]
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: write
+      actions: read
     uses: ./.github/workflows/publish-platform.yml
     with:
       platform: windows
-      notes: ${{ inputs.notes || '' }}
-      min_supported: ${{ inputs.min_supported || '' }}
+      tag: ${{ needs.plan.outputs.tag }}
+      sha: ${{ needs.plan.outputs.sha }}
 
   publish-macos:
-    needs: build-macos
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [plan, build-macos]
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: write
+      actions: read
     uses: ./.github/workflows/publish-platform.yml
     with:
       platform: macos
-      notes: ${{ inputs.notes || '' }}
-      min_supported: ${{ inputs.min_supported || '' }}
+      tag: ${{ needs.plan.outputs.tag }}
+      sha: ${{ needs.plan.outputs.sha }}
+
+  publish-linux:
+    needs: [plan, build-linux]
+    if: needs.plan.outputs.publish == 'true'
+    permissions:
+      contents: write
+      actions: read
+    uses: ./.github/workflows/publish-platform.yml
+    with:
+      platform: linux
+      tag: ${{ needs.plan.outputs.tag }}
+      sha: ${{ needs.plan.outputs.sha }}

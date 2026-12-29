@@ -30,8 +30,8 @@ function main() {
     console.error('用法: node scripts/check-release-notes.mjs <notes 文件>');
     process.exit(1);
   }
-  const notesPath = path.resolve(file);
-  if (!fs.existsSync(notesPath)) {
+  const notesPath = file === '-' ? 0 : path.resolve(file);
+  if (file !== '-' && !fs.existsSync(notesPath)) {
     console.error(`更新说明文件不存在: ${notesPath}`);
     process.exit(1);
   }

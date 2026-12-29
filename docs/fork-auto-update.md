@@ -98,44 +98,65 @@ codesign -d -r- /Applications/YIERBUBU.app 2>&1 | tail -1
 
 命令先验证版本、架构和新旧签名，再正常退出旧进程并替换应用。启动检查失败会回滚，成功后清理暂存目录。应用标识或签名不匹配时停止安装。
 
-## 发版流程
+## 发布陪伴版
+
+以下示例假定正在 `feat/companion` 上发布 `0.7.3`。请按实际版本替换版本号和提交正文，正文只写给客户端用户看的变化。
 
 ```bash
-# 1. 升版本号并同步 5 个文件（package.json / package-lock.json /
-#    tauri.conf.json / Cargo.toml / Cargo.lock）
-npm run version:bump            # 修订号 +1：0.3.0 → 0.3.1（修 bug）
-npm run version:bump -- --minor # 次版本 +1：0.3.0 → 0.4.0（加功能）
-# 或手动指定：node scripts/bump-version.mjs --version 0.4.0
-
-# 2. 提交并打 tag（版本号必须与 tag 一致）
-git add -A
-git commit -m "chore: release 0.3.1"
-git tag v0.3.1
-git push origin feat/companion
-git push origin v0.3.1
+npm run version:bump -- --version 0.7.3
+git add package.json package-lock.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+git commit -m "chore(release): v0.7.3" -m "- 修复联机时偶尔不同步的问题。"
+npm run release:tag -- windows,linux
+git push --atomic origin feat/companion refs/tags/v0.7.3
 ```
 
-推送版本标签后，`release.yml` 构建 Windows 和 macOS，`linux.yml` 构建 Linux 并验证安装。
-每个平台通过自己的检查后即可调用 `publish-platform.yml`。发布任务依次校验标签提交、安装包校验和与更新包签名，
-合并同一版本已签名的平台，更新 `latest.json`。先完成的平台无需等待其他平台构建。
+创建标签时从下表选一条命令。命令只创建本地附注标签，推送标签才会触发发布。选项保存在标签说明里，不会出现在更新弹窗。
 
-### 按平台重试
+| 发布目标 | 创建本地标签 |
+| --- | --- |
+| Windows、macOS、Linux | `npm run release:tag` |
+| 仅 Windows | `npm run release:tag -- windows` |
+| Windows 和 Linux | `npm run release:tag -- windows,linux` |
+| 仅 macOS，使用 Intel 构建机 | `npm run release:tag -- macos intel` |
 
-独立发布流程从 v0.7.0 开始。先获取对应标签，确认整次运行已结束，再用下列命令预览。平台名可选 `windows`、`macos`、`linux`。
+平台用英文逗号组合。无选项的普通版本标签仍发三端。macOS 默认使用 Apple Silicon 构建机，两个机型都生成通用包。
+
+`release.yml` 统一选择平台，Linux 由 `linux.yml` 构建并在 Ubuntu 22.04 和 24.04 上验证安装。每个平台独立发布。发布器依次验签、核对校验和、合并更新清单，保留已发布平台的链接、签名、更新说明和最低支持版本。
+
+### 补发缺失的平台
+
+原标签直接重试会复用原构建机。先预览，再加 `--execute` 执行。支持 v0.7.0 起的分平台工作流。
 
 ```bash
-npm run release:retry -- v0.7.0 linux
-npm run release:retry -- v0.7.0 linux --execute
+npm run release:retry -- v0.7.3 macos
+npm run release:retry -- v0.7.3 macos --execute
 ```
 
-执行需要已登录的 GitHub CLI，或在环境里设置有 Actions 写权限的 `GH_TOKEN`。命令只重试最新发行版缺失的平台，不改标签。构建失败重跑该平台构建和后续任务，发布失败优先重试发布任务。原运行使用的构建机和工作流保持不变，已过期的构建产物需要重新构建。
+如果上传安装包后更新清单写入失败，在原 GitHub Actions 运行里只重试失败的 `publish` 作业。新版发布器会逐一比对已有文件，内容一致就复用，不一致则停止。重新构建可能产生不同的签名。
 
-也可以在 GitHub Actions 打开原标签对应的运行，选择失败的任务单独重试。普通分支手动运行时仅构建，不发布。
-补发时沿用同一版本已发布的更新说明和强制更新门槛，手动指定的非空参数优先。
-旧标签仍使用创建标签时的工作流。发布后核对中继下载页、各平台更新入口及用户可见的更新说明。
+换构建机、补发打标签时跳过的平台或重新构建过期产物时，从 `feat/companion` 运行新版工作流，指定已有标签。需要登录 GitHub CLI 并有 Actions 写权限。可把 `arm64` 换成 `intel`，或把 `platforms` 换成 `windows,linux`。省略 `publish=true` 时仅构建。
 
-版本号规则：标准 SemVer `主.次.修订`（如 `0.3.0`），和上游及 Tauri 生态保持一致。修复类发版
-升修订号，新增功能升次版本；各段 ≤ 65535，满足 Windows 安装包版本资源上限。
+```bash
+gh workflow run release.yml -R guxj2023/YIERBUBU --ref feat/companion \
+  -f version=v0.7.3 -f platforms=macos -f macos_runner=arm64 -f publish=true
+```
+
+工作流从所选标签对应的提交构建。手动补发仅限当前最新版本缺失的平台，无需移动标签或创建临时分支。不要把 `--ref` 改成旧标签，否则会运行旧工作流。[GitHub 手动运行工作流说明](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+### 本机构建 macOS 通用包
+
+需要 Xcode 命令行工具、两种 Rust 目标、Dev 证书、与标签公钥匹配的更新签名密钥，以及与远端一致的本地标签。默认密钥路径为 `~/.tauri/yierbubu-fork.key`，可用 `TAURI_SIGNING_PRIVATE_KEY_PATH` 指定其他路径。补发还需 `gh`、`jq`、`minisign`，以及对仓库有发布写权限的 GitHub 登录。
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run release:macos -- v0.7.3
+```
+
+默认只构建到 `release-macos-v0.7.3/`，不覆盖已有目录，也不替换本机应用。要直接补发，确认同版本的 Actions 已经结束，再运行下面的命令。它从原标签重新构建，验证签名后把产物直接上传至 GitHub Release，不把安装包放进 Git。
+
+```bash
+npm run release:macos -- v0.7.3 --publish
+```
 
 ## 确认发版是否生效
 
@@ -153,7 +174,7 @@ npm run release:retry -- v0.7.0 linux --execute
 - **生成方式**：`scripts/generate-updater-manifests.mjs --min-supported 0.4.0`（写入 `latest.json`
   与 `latest-gitcode.json`，字段缺省则不强制）。中继网关原样透传该字段，无需改动。
 - **发版触发**：
-  - `workflow_dispatch` 手动触发时填写 `min_supported` 输入；
+  - 手动补发沿用原清单的最低版本。
   - 推 tag 发版时在提交信息里加一行 `Min-Supported: 0.4.0`（publish 步骤会从提交信息里解析）。
 - **客户端行为**（`src-tauri/src/updater.rs`）：启动检查对自动 / 手动两种更新模式都执行；
   一旦 `当前版本 < minSupportedVersion` 进入强制模式：

@@ -96,9 +96,13 @@ writeJson(path.join(repoRoot, 'package-lock.json'), (lock) => {
   lock.version = version;
   if (lock.packages && lock.packages['']) lock.packages[''].version = version;
 });
-writeJson(path.join(repoRoot, 'src-tauri', 'tauri.conf.json'), (conf) => {
-  conf.version = version;
-});
+// 只更新顶层版本号，保留窗口和权限配置的紧凑排版。
+replaceOnce(
+  path.join(repoRoot, 'src-tauri', 'tauri.conf.json'),
+  /^(  "version"\s*:\s*")[^"]+(")/m,
+  `$1${version}$2`,
+  'src-tauri/tauri.conf.json',
+);
 replaceOnce(
   path.join(repoRoot, 'src-tauri', 'Cargo.toml'),
   /(\[package\]\nname = "yierbubu"\nversion = ")[^"]*(")/,

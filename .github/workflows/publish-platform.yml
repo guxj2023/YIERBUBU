@@ -6,12 +6,12 @@ on:
       platform:
         type: string
         required: true
-      notes:
+      tag:
         type: string
-        default: ''
-      min_supported:
+        required: true
+      sha:
         type: string
-        default: ''
+        required: true
 
 permissions:
   actions: read
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feat/companion')
     runs-on: ubuntu-24.04
     concurrency:
       group: publish-signed-installers
@@ -37,6 +37,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PLATFORM: ${{ inputs.platform }}
-          RELEASE_NOTES: ${{ inputs.notes }}
-          MIN_SUPPORTED: ${{ inputs.min_supported }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_SHA: ${{ inputs.sha }}
         run: bash scripts/publish-platform.sh
