@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:install": "python3 scripts/install-dev-macos.py",
     "build": "tsc --noEmit && vite build",
     "check:versions": "node scripts/check-versions.mjs",
     "test:unit": "node scripts/check-versions.mjs && node scripts/check-release-manifests.mjs && node scripts/check-cadence.mjs && node scripts/check-character-catalog.mjs && node scripts/check-character-actions.mjs && node scripts/check-character-pack-format.mjs && node scripts/check-character-behavior.mjs && node scripts/check-activation-transactions.mjs && node scripts/ybpack.mjs validate examples/character-packs/sprouts-starter",

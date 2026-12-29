@@ -92,6 +92,12 @@ codesign -d -r- /Applications/YIERBUBU.app 2>&1 | tail -1
 应看到 `Authority=YIERBUBU Dev`，且 `certificate leaf = H"..."` 与更新前完全一致；
 系统设置里「输入监控」的勾选保留、键鼠捕获照常工作。
 
+## 本地安装 Dev
+
+在 macOS 仓库根目录运行 `npm run dev:install`。需要已安装项目依赖、Python 3 和钥匙串中的 `YIERBUBU Dev` 证书。本机只构建原生架构的应用，Apple Silicon 上为 arm64。安装位置为 `/Applications/YIERBUBU.app`，与正式版共用路径和配置。
+
+命令先验证版本、架构和新旧签名，再正常退出旧进程并替换应用。启动检查失败会回滚，成功后清理暂存目录。应用标识或签名不匹配时停止安装。
+
 ## 发版流程
 
 ```bash

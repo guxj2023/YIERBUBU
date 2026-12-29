@@ -327,6 +327,8 @@ src-tauri/target/release/bundle/nsis/YIERBUBU_<版本>_x64-setup.exe
 
 <br />
 
+陪伴版本地测试可运行 `npm run dev:install`，只构建本机架构，校验签名后安装并重启。详见[本地安装与分平台发布](docs/fork-auto-update.md#本地安装-dev)。
+
 在 macOS 上执行 `npm run tauri:build` 后，将在以下路径生成应用包与 DMG 安装镜像（`<架构>` 为 Apple Silicon `aarch64` 或 Intel `x64`，CI 发版产物为通用 `_universal.dmg`）：
 
 ```text
