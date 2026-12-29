@@ -19,10 +19,7 @@
  *      - Keyboard focusability & aria-pressed semantics
  *   3. E3 Custom pet menu (pet-menu.html with mocked window.__TAURI__):
  *      - Builtin mode: warm/cool theme, 3-level categorized submenu intact, exclusive action label flips
- *      - Accessory rows: one row per hat/headphones (value + inline wear switch, click row for options);
- *        submenu options stay checked while off, colors always visible, stable panel height
- *      - Scale, opacity controls and room panel render state and apply actions
- *      - Room panel: typing room/nickname auto-saves drafts, auto-join toggle persists, join/leave stay in-menu
+ *      - Companion menu actions, accessories, sliders and room controls in companion-menu-ui.mjs
  *      - External member with 0 menu actions: #interact-trigger hidden, builtin-only submenus hidden
  *      - External member with custom actions: #interact-trigger visible, #submenu-custom-interact populated,
  *        clicking emits close_pet_menu with { interactAction: { actionId, selectionVersion } }
@@ -38,6 +35,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installCompanionMenu } from './companion-menu-ui.mjs';
 import { findBrowserBinary, launchChrome } from './headless-chrome.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -187,12 +185,12 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
   };
   const selection = memberId => ({ packId, memberId });
   const emit = (name, payload) => handlers[name]({ payload });
-  const confirmations = [];
-  const monitors = [];
-  const teamStates = [];
   const animCalls = [];
   let actionCatalog = [];
   let companionIdle;
+  const confirmations = [];
+  const monitors = [];
+  const teamStates = [];
   window.__TAURI__ = {
     window: { getCurrentWindow: () => ({ listen: async (key, handler) => { handlers[key] = handler; } }) },
     core: { async invoke(command, args) {
@@ -207,9 +205,6 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
           partnerPresent: Boolean(args?.partnerPresent ?? args?.active),
         });
       }
-      if (command === 'register_pet_actions') actionCatalog = args.actions;
-      if (command === 'send_companion_anim') animCalls.push(args);
-      if (command === 'set_companion_idle') companionIdle = args.elapsedMs;
       if (command === 'get_pet_settings') {
         await startup;
         return { preferences: prefs, sceneTop: 50, musicAvailable: true, lowPowerMode: mac ? false : undefined,
@@ -223,6 +218,9 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         return snapshot;
       }
       if (command === 'confirm_pet_exit') confirmations.push(performance.now());
+      if (command === 'register_pet_actions') actionCatalog = args.actions;
+      if (command === 'send_companion_anim') animCalls.push(args);
+      if (command === 'set_companion_idle') companionIdle = args.elapsedMs;
     } },
   };
   window.runPetChecks = async () => {
@@ -481,6 +479,9 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         tick(5300);
         check(label().includes('布布正在和伙伴协作打字'), 'Manual partner help did not enter working: ' + label());
         // Pair-only menu actions (headStack / nuzzle / cheekKiss) are blocked while both bears are on screen.
+        const beforePeerRequest = animCalls.length;
+        emit('peer-action', { kind: 'headStack' });
+        check(animCalls.length === beforePeerRequest, 'Busy partner accepted a remote head stack');
         emit('pet-interact', 'headStack');
         emit('pet-interact', 'nuzzle');
         tick(200);
@@ -572,6 +573,17 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
         check(label().includes('一二正在和伙伴准备协作'), 'Help lost during handoff: ' + label());
         tick(5300);
         check(label().includes('一二正在和伙伴协作打字'), 'New host did not start working: ' + label());
+
+        // Wait for the accessory transition before replacing a persistent away action.
+        emit('pet-partner-help', false);
+        tick(3000);
+        emit('pet-interact', 'cellExperiment');
+        tick(7200);
+        check(label().includes('正在做实验') && animCalls.at(-1)?.kind === 'cellExperiment' && animCalls.at(-1).on,
+          'Missing away state before partner help: ' + label());
+        emit('pet-partner-help', true);
+        check(teamStates.at(-1)?.active && animCalls.at(-1)?.kind === 'cellExperiment' && !animCalls.at(-1).on,
+          'Partner help left the peer stuck in the experiment: ' + label());
         return frames;
       }
 
@@ -1575,8 +1587,20 @@ function installPetMock(pack, mac = false, testCollaboration = false) {
       tick(2000);
       wearing('一二');
 
+      const catalogById = new Map(actionCatalog.map(item => [item.kind, item]));
+      check(catalogById.size === actionCatalog.length, 'Duplicate action IDs');
+      const catalogJson = JSON.stringify({ t: 'actionCatalog', actions: actionCatalog });
+      check(catalogById.size <= 64 && new TextEncoder().encode(catalogJson).length <= 8192, 'Action catalog too large');
+      check(catalogById.get('tea')?.ms > 0 && !catalogById.get('tea').character, 'Missing shared short action');
+      for (const [kind, character] of Object.entries({ makeup: '一二', cheekKiss: '一二', nosePick: '布布', nuzzle: '布布' })) {
+        check(catalogById.get(kind)?.character === character, 'Missing character restriction for ' + kind);
+      }
+      for (const kind of ['fishing', 'phone', 'cellExperiment', 'sleep']) {
+        const item = catalogById.get(kind);
+        check(item?.holdMs > 0 && !('ms' in item) && !item.ai && item.label, 'Missing persistent action: ' + kind);
+      }
       for (const kind of ['aiThink', 'aiType', 'aiRaise', 'aiCelebrate', 'aiCrazy']) {
-        const item = actionCatalog.find(action => action.kind === kind);
+        const item = catalogById.get(kind);
         check(item?.ai && item.label && item.ms > 0, 'Missing registered AI action: ' + kind);
         emit('pet-interact', { actionId: kind, version });
         tick(420);
@@ -2434,22 +2458,12 @@ async function runTests(port, baseUrl) {
         theme: 'warm',
         switchLabel: '叫布布来顶班',
         selectionVersion: 1,
-        aiActions: [{ id: 'aiThink', label: '托腮思考' }, { id: 'aiType', label: '专注敲键' }],
         menuActions: [],
-        hat: 'none',
-        hatStyle: 'wizard',
-        headphones: { enabled: true, model: 'airpodsMax', color: 'purple' },
-        scale: 100,
-        opacity: 100,
-        room: { room: 'yierbubu', nickname: '一二', autoJoin: true, joined: true, connected: true, joinedRoom: 'yierbubu', joinedNickname: '一二' },
         expandLeft: false,
         layoutSeq: 1,
       },
       fitCalls: [],
       closedActions: [],
-      appliedActions: [],
-      roomInvokes: [],
-      copies: [],
       listeners: {},
       emit(event, payload) {
         for (const fn of (this.listeners[event] || [])) fn({ payload });
@@ -2471,65 +2485,17 @@ async function runTests(port, baseUrl) {
           if (cmd === 'pet_menu_state') return window.__menuMock.state;
           if (cmd === 'fit_pet_menu') {
             window.__menuMock.fitCalls.push(args);
-            return window.__menuMock.state.expandLeft;
+            return false;
           }
           if (cmd === 'close_pet_menu') {
             window.__menuMock.closedActions.push(args);
             return null;
           }
-          if (cmd === 'apply_pet_menu_action') {
-            window.__menuMock.appliedActions.push(args);
-            return null;
-          }
-          if (cmd === 'copy_text') {
-            window.__menuMock.copies.push(args);
-            return null;
-          }
-          if (cmd === 'save_companion_draft') {
-            window.__menuMock.roomInvokes.push({ cmd, args });
-            window.__menuMock.state.room = {
-              ...window.__menuMock.state.room,
-              room: args.room,
-              nickname: args.nickname,
-            };
-            return null;
-          }
-          if (cmd === 'set_companion_auto_join') {
-            window.__menuMock.roomInvokes.push({ cmd, args });
-            window.__menuMock.state.room = {
-              ...window.__menuMock.state.room,
-              autoJoin: args.autoJoin,
-            };
-            return {};
-          }
-          if (cmd === 'join_companion') {
-            window.__menuMock.roomInvokes.push({ cmd, args });
-            window.__menuMock.state.room = {
-              room: args.room,
-              nickname: args.nickname,
-              autoJoin: args.autoJoin,
-              joined: true,
-              connected: false,
-              joinedRoom: args.room,
-              joinedNickname: args.nickname || window.__menuMock.state.character,
-            };
-            return {};
-          }
-          if (cmd === 'leave_companion') {
-            window.__menuMock.roomInvokes.push({ cmd, args });
-            window.__menuMock.state.room = {
-              ...window.__menuMock.state.room,
-              joined: false,
-              connected: true,
-              joinedRoom: '',
-              joinedNickname: '',
-            };
-            return {};
-          }
           return null;
         }
       }
     };
+    (${installCompanionMenu.toString()})();
   `;
 
   await withPage(port, 600, 420, menuMockScript, async ({ goto, evalJson }) => {
@@ -2605,349 +2571,6 @@ async function runTests(port, baseUrl) {
       if (document.querySelector('#submenu-do [data-interact]')?.dataset.interact !== 'headStack') {
         throw new Error('Head stack should be first in the builtin action submenu');
       }
-      const away = document.querySelector('#menu-root > #away-trigger');
-      const awayMenu = document.querySelector('#submenu-away');
-      if (!away || away.hidden || !awayMenu.hidden || document.querySelector('#submenu-do [data-interact="sleep"], #submenu-do [data-interact="cellExperiment"]'))
-        throw new Error('Away actions should have their own menu');
-      const hpPanel = document.querySelector('#submenu-headphones');
-      const hpModels = [...hpPanel.querySelectorAll('[data-hp-model]')].map((b) => b.dataset.hpModel);
-      const hpColors = [...hpPanel.querySelectorAll('[data-hp-color]')].map((b) => b.dataset.hpColor);
-      const hpChecked = hpPanel.querySelector('[data-hp-color][aria-checked="true"]')?.dataset.hpColor;
-      const scaleSlider = document.querySelector('#scale-slider');
-      const scaleNumber = document.querySelector('#scale-number');
-      const opacitySlider = document.querySelector('#opacity-slider');
-      const opacityNumber = document.querySelector('#opacity-number');
-      const scaleInitial = { min: scaleSlider.min, max: scaleSlider.max, value: scaleSlider.value, number: scaleNumber.value };
-      const opacityInitial = { min: opacitySlider.min, max: opacitySlider.max, value: opacitySlider.value, number: opacityNumber.value };
-
-      const resetMenu = async () => {
-        window.dispatchEvent(new Event('focus'));
-        await new Promise((r) => setTimeout(r, 100));
-      };
-
-      for (const left of [true, false]) {
-        window.__menuMock.state.expandLeft = left;
-        await resetMenu();
-        document.querySelector('#interact-trigger').click();
-        for (const category of ['eat', 'drink', 'do', 'ai']) {
-          document.querySelector('[data-category=' + category + ']').click();
-          await new Promise(r => setTimeout(r, 140));
-          const parent = document.querySelector('#submenu-interact').getBoundingClientRect();
-          const child = document.querySelector('#submenu-' + category).getBoundingClientRect();
-          const gap = left ? parent.left - child.right : child.left - parent.right;
-          if (!child.width || Math.abs(gap - 4) > 1) {
-            throw new Error('Unexpected submenu gap: ' + category + ' left=' + left + ' gap=' + gap);
-          }
-        }
-      }
-      await resetMenu();
-
-      document.querySelector('#interact-trigger').click();
-      document.querySelector('[data-category=ai]').click();
-      const aiItem = document.querySelector('#submenu-ai button');
-      if (aiItem.textContent !== '托腮思考' || aiItem.closest('[hidden]')) throw new Error('Missing AI submenu');
-      aiItem.click();
-      const manual = window.__menuMock.closedActions.at(-1)?.action?.interactAction;
-      if (manual?.actionId !== 'aiThink' || manual.selectionVersion !== 1) throw new Error('Manual AI dispatch failed');
-      await resetMenu();
-      const closedBeforeLive = window.__menuMock.closedActions.length;
-      const applyVia = async (triggerSel, itemSel) => {
-        document.querySelector(triggerSel).click();
-        await new Promise((r) => setTimeout(r, 30));
-        const el = document.querySelector(itemSel);
-        el.click();
-        await new Promise((r) => setTimeout(r, 60));
-        const action = window.__menuMock.appliedActions.at(-1)?.action;
-        const panelOpen = !el.closest('[role="menu"]').hidden;
-        await resetMenu();
-        return { action, panelOpen };
-      };
-
-      // 根菜单「帽子」「耳机」只是入口；开关放回子菜单第一行：关着只显示开关，打开才展开选项
-      const hatRow = document.querySelector('#hat-trigger');
-      const hatPanel = document.querySelector('#submenu-hat');
-      const hatToggle = document.querySelector('#hat-toggle');
-      const hatOptions = document.querySelector('#hat-options');
-      const hpRow = document.querySelector('#headphones-trigger');
-      const hpToggle = document.querySelector('#headphones-toggle');
-      const hpOptions = document.querySelector('#headphones-options');
-      const visibleCount = (root, sel) => [...root.querySelectorAll(sel)].filter((el) => el.getClientRects().length > 0).length;
-
-      window.__menuMock.state.hat = 'none';
-      window.__menuMock.state.hatStyle = 'wizard';
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      const hatRootText = hatRow.textContent.trim();
-      hatRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hatOffPanel = {
-        rootText: hatRootText,
-        open: !hatPanel.hidden,
-        toggleRole: hatToggle.getAttribute('role'),
-        toggleChecked: hatToggle.getAttribute('aria-checked'),
-        switchTrack: Boolean(hatToggle.querySelector('.menu-toggle-switch')),
-        optionsHidden: hatOptions.hidden,
-        visibleStyles: visibleCount(hatPanel, '[data-hat]'),
-        checkedStyles: hatPanel.querySelectorAll('[data-hat][aria-checked="true"]').length,
-      };
-      // 关着时点开关 = 恢复上次款式（魔法帽），菜单不关、子菜单不关
-      hatToggle.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const hatToggleOnApply = {
-        action: window.__menuMock.appliedActions.at(-1)?.action,
-        rootVisible: !document.querySelector('#menu-root').hidden,
-        panelOpen: !hatPanel.hidden,
-      };
-      await resetMenu();
-
-      // 戴着时：开关打勾，款式列表展开，当前款式打勾；点别的款式直接换
-      window.__menuMock.state.hat = 'santa';
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      hatRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hatOnState = {
-        toggleChecked: hatToggle.getAttribute('aria-checked'),
-        optionsHidden: hatOptions.hidden,
-        divider: getComputedStyle(hatOptions).borderTopStyle,
-        styleLabel: hatOptions.querySelector('.menu-group-label')?.textContent,
-        styles: visibleCount(hatOptions, '[data-hat]'),
-        santaChecked: hatOptions.querySelector('[data-hat="santa"]').getAttribute('aria-checked'),
-        checkedCount: hatOptions.querySelectorAll('[data-hat][aria-checked="true"]').length,
-      };
-      document.querySelector('[data-hat="crown"]').click();
-      await new Promise((r) => setTimeout(r, 60));
-      const hatApply = {
-        action: window.__menuMock.appliedActions.at(-1)?.action,
-        panelOpen: !hatPanel.hidden,
-      };
-      // 点开关摘掉；偏好广播 hat=none 后选项收起只留开关，子菜单仍打开
-      hatToggle.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const hatToggleOffApply = {
-        action: window.__menuMock.appliedActions.at(-1)?.action,
-        rootVisible: !document.querySelector('#menu-root').hidden,
-      };
-      window.__menuMock.state.hat = 'none';
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      const hatOffAfterToggle = {
-        panelOpen: !hatPanel.hidden,
-        toggleChecked: hatToggle.getAttribute('aria-checked'),
-        optionsHidden: hatOptions.hidden,
-        visibleStyles: visibleCount(hatPanel, '[data-hat]'),
-      };
-      await resetMenu();
-
-      // 耳机同样：关着只显示开关；点开关戴上上次的型号与配色
-      window.__menuMock.state.headphones = { enabled: false, model: 'beihaiBear', color: 'bear-pink' };
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      hpRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hpOffPanel = {
-        open: !hpPanel.hidden,
-        toggleRole: hpToggle.getAttribute('role'),
-        toggleChecked: hpToggle.getAttribute('aria-checked'),
-        optionsHidden: hpOptions.hidden,
-        visibleModels: visibleCount(hpOptions, '[data-hp-model]'),
-        visibleColors: visibleCount(hpOptions, '[data-hp-color]'),
-      };
-      hpToggle.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const hpOnApply = {
-        action: window.__menuMock.appliedActions.at(-1)?.action,
-        rootVisible: !document.querySelector('#menu-root').hidden,
-        panelOpen: !hpPanel.hidden,
-      };
-      await resetMenu();
-
-      // 戴着 Max：开关打勾、型号 + 6 色展开，当前型号 / 颜色打勾
-      window.__menuMock.state.headphones = { enabled: true, model: 'airpodsMax', color: 'purple' };
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      hpRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hpOnPanel = {
-        toggleChecked: hpToggle.getAttribute('aria-checked'),
-        optionsHidden: hpOptions.hidden,
-        height: hpPanel.offsetHeight,
-        models: visibleCount(hpOptions, '[data-hp-model]'),
-        colors: visibleCount(hpOptions, '[data-hp-color]'),
-        switches: hpPanel.querySelectorAll('.menu-toggle').length,
-        checkedModel: hpOptions.querySelector('[data-hp-model][aria-checked="true"]')?.dataset.hpModel,
-        checkedColor: hpOptions.querySelector('[data-hp-color][aria-checked="true"]')?.dataset.hpColor,
-      };
-      await resetMenu();
-      const hpModelApply = await applyVia('#headphones-trigger', '[data-hp-model="beihaiBear"]');
-      const hpColorApply = await applyVia('#headphones-trigger', '[data-hp-color="blue"]');
-      hpRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      hpToggle.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const hpOffApply = {
-        action: window.__menuMock.appliedActions.at(-1)?.action,
-        rootVisible: !document.querySelector('#menu-root').hidden,
-      };
-      await resetMenu();
-
-      // 北海巨熊 4 色、BearPods 无配色占位：选项高度都与 Max 一致，切型号面板不跳
-      window.__menuMock.state.headphones = { enabled: true, model: 'beihaiBear', color: 'bear-pink' };
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      hpRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hpBearPanel = {
-        height: hpPanel.offsetHeight,
-        colors: visibleCount(hpOptions, '[data-hp-color]'),
-        checkedModel: hpOptions.querySelector('[data-hp-model][aria-checked="true"]')?.dataset.hpModel,
-        checkedColor: hpOptions.querySelector('[data-hp-color][aria-checked="true"]')?.dataset.hpColor,
-      };
-      await resetMenu();
-
-      window.__menuMock.state.headphones = { enabled: true, model: 'earPods', color: '' };
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 80));
-      hpRow.click();
-      await new Promise((r) => setTimeout(r, 30));
-      const hpEarPanel = {
-        models: visibleCount(hpOptions, '[data-hp-model]'),
-        colors: visibleCount(hpOptions, '[data-hp-color]'),
-        placeholder: hpOptions.querySelector('.menu-color-empty')?.textContent,
-        height: hpPanel.offsetHeight,
-        checkedModel: hpOptions.querySelector('[data-hp-model][aria-checked="true"]')?.dataset.hpModel,
-      };
-      await resetMenu();
-
-      // 尺寸滑条 + 数字输入（80 → 120 → 越界 999 收敛到 150）
-      document.querySelector('#scale-trigger').click();
-      await new Promise((r) => setTimeout(r, 30));
-      scaleSlider.value = '80';
-      scaleSlider.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 60));
-      const scaleSliderApply = window.__menuMock.appliedActions.at(-1)?.action;
-      const scaleAfterSlider = { number: scaleNumber.value, open: !document.querySelector('#submenu-scale').hidden };
-      scaleNumber.value = '120';
-      scaleNumber.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 60));
-      const scaleNumberApply = window.__menuMock.appliedActions.at(-1)?.action;
-      const scaleAfterNumber = { slider: scaleSlider.value };
-      scaleNumber.value = '999';
-      scaleNumber.dispatchEvent(new Event('input', { bubbles: true }));
-      scaleNumber.dispatchEvent(new Event('change', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 60));
-      const scaleClampApply = window.__menuMock.appliedActions.at(-1)?.action;
-      const scaleAfterClamp = { slider: scaleSlider.value, number: scaleNumber.value };
-      await resetMenu();
-
-      // 透明度滑条
-      document.querySelector('#opacity-trigger').click();
-      await new Promise((r) => setTimeout(r, 30));
-      opacitySlider.value = '30';
-      opacitySlider.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise((r) => setTimeout(r, 60));
-      const opacityApply = window.__menuMock.appliedActions.at(-1)?.action;
-      const opacityAfterSlider = { number: opacityNumber.value, open: !document.querySelector('#submenu-opacity').hidden };
-      await resetMenu();
-      // 房间区（常驻根菜单顶部）：输入房间号 / 昵称自动记忆、自动加入开关、直接加入 / 退出（都不关菜单）
-      const roomPanel = document.querySelector('#room-section');
-      const roomCodeInput = document.querySelector('#room-code');
-      const roomNickInput = document.querySelector('#room-nick');
-      const roomAutoBtn = document.querySelector('#room-auto');
-      const roomAction = document.querySelector('#room-action');
-      const clickRoom = (button) => button.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
-      const roomButton = () => {
-        const { left, top, width, height } = roomAction.getBoundingClientRect();
-        return {
-          position: [left, top, width, height],
-          background: getComputedStyle(roomAction).backgroundColor,
-          label: roomAction.textContent, disabled: roomAction.disabled, title: roomAction.title,
-          single: roomPanel.querySelectorAll('button:not([role="switch"])').length === 1,
-          noStatus: !document.querySelector('#room-note') && document.querySelector('#room-error').hidden,
-        };
-      };
-      const roomInit = {
-        ...roomButton(),
-        open: !roomPanel.hidden,
-        inRoot: roomPanel.closest('#menu-root') !== null,
-        noSubmenu: document.querySelector('#room-trigger') === null && document.querySelector('#submenu-room') === null,
-        rootOpen: !document.querySelector('#menu-root').hidden,
-        code: roomCodeInput.value,
-        nick: roomNickInput.value,
-        autoChecked: roomAutoBtn.getAttribute('aria-checked'),
-        fields: roomPanel.querySelectorAll('.menu-text-input').length,
-        legacySettingsButton: roomPanel.querySelector('[data-action="roomSettings"]') !== null,
-      };
-      const setRoomInput = (el, value) => {
-        el.value = value;
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-      };
-      setRoomInput(roomCodeInput, 'newroom');
-      await new Promise((r) => setTimeout(r, 60));
-      setRoomInput(roomNickInput, '布布');
-      await new Promise((r) => setTimeout(r, 60));
-      const roomEditedState = {
-        ...roomButton(),
-        lastDraft: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'save_companion_draft').at(-1),
-      };
-      setRoomInput(roomCodeInput, '   ');
-      await new Promise((r) => setTimeout(r, 30));
-      const roomEmptyJoined = roomButton();
-      clickRoom(roomAction);
-      await new Promise((r) => setTimeout(r, 60));
-      const roomEmptyLeft = roomButton();
-      setRoomInput(roomCodeInput, 'newroom');
-      await new Promise((r) => setTimeout(r, 30));
-      clickRoom(roomAutoBtn);
-      await new Promise((r) => setTimeout(r, 40));
-      const roomAutoOff = {
-        checked: roomAutoBtn.getAttribute('aria-checked'),
-        last: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'set_companion_auto_join').at(-1),
-      };
-      clickRoom(roomAutoBtn);
-      await new Promise((r) => setTimeout(r, 40));
-      const roomAutoOn = {
-        checked: roomAutoBtn.getAttribute('aria-checked'),
-        last: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'set_companion_auto_join').at(-1),
-      };
-      clickRoom(roomAction);
-      await new Promise((r) => setTimeout(r, 100));
-      const roomJoined = {
-        ...roomButton(),
-        lastJoin: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'join_companion').at(-1),
-        panelOpen: !roomPanel.hidden,
-        code: roomCodeInput.value,
-        nick: roomNickInput.value,
-      };
-      window.__menuMock.state.room.connected = true;
-      window.__menuMock.emit('pet-menu-opened', null);
-      await new Promise((r) => setTimeout(r, 90));
-      const roomConnected = {
-        ...roomButton(),
-        autoChecked: roomAutoBtn.getAttribute('aria-checked'),
-      };
-      clickRoom(roomAction);
-      await new Promise((r) => setTimeout(r, 100));
-      const roomLeft = {
-        ...roomButton(),
-        lastLeave: window.__menuMock.roomInvokes.filter((i) => i.cmd === 'leave_companion').at(-1),
-        panelOpen: !roomPanel.hidden,
-        code: roomCodeInput.value,
-        nick: roomNickInput.value,
-      };
-      await resetMenu();
-      const liveClosedDelta = window.__menuMock.closedActions.length - closedBeforeLive;
-
-
-      for (const kind of ['cellExperiment', 'sleep']) {
-        await resetMenu();
-        away.click();
-        if (awayMenu.hidden) throw new Error('Away panel did not open');
-        awayMenu.querySelector('[data-interact="' + kind + '"]').click();
-        if (window.__menuMock.closedActions.at(-1)?.action?.interact !== kind)
-          throw new Error('Away menu did not dispatch ' + kind);
-      }
-      await resetMenu();
 
       // Switch to 0-action external member
       window.__menuMock.state = {
@@ -2971,18 +2594,16 @@ async function runTests(port, baseUrl) {
         version: 5,
       });
       await new Promise((r) => setTimeout(r, 80));
-      if (!away.hidden) throw new Error('External character should hide experiment');
       const zeroInteractHidden = document.querySelector('#interact-trigger').hidden;
       const zeroPartnerHelpHidden = document.querySelector('#partner-help').hidden;
       if (!zeroPartnerHelpHidden) throw new Error('External pack must hide builtin partner-help item');
-      const zeroHatHidden = document.querySelector('#hat-trigger').hidden;
-      const zeroHeadphonesHidden = document.querySelector('#headphones-trigger').hidden;
-      const zeroLegacySwitchesAbsent = document.querySelector('#root-hat-toggle') === null
-        && document.querySelector('#root-headphones-toggle') === null;
-      const zeroRoomDisabled = ['code', 'nick', 'auto', 'action'].every(id => document.querySelector('#room-' + id).disabled);
       const zeroTheme = document.documentElement.dataset.theme;
       const zeroSwitch = document.querySelector('#switch-character').textContent;
       const zeroFit = window.__menuMock.fitCalls.at(-1);
+      if (!document.querySelector('#away-trigger').hidden || !document.querySelector('#hat-trigger').hidden
+        || !document.querySelector('#headphones-trigger').hidden || document.querySelector('#root-hat-toggle, #root-headphones-toggle')
+        || !['code', 'nick', 'auto', 'action'].every(id => document.querySelector('#room-' + id).disabled))
+        throw new Error('External pack must hide builtin-only submenus and disable unavailable room controls');
 
       // Fire pet-preferences while on 0-action external pack: must NOT overwrite switch label or theme
       window.__menuMock.emit('pet-preferences', { character: '布布' });
@@ -3087,48 +2708,7 @@ async function runTests(port, baseUrl) {
         builtinSwitch,
         pendingSwitch,
         pendingSwitchAfterPrefs,
-        hpModels,
-        hpColors,
-        hpChecked,
-        hatOffPanel,
-        hatToggleOnApply,
-        hatOnState,
-        hatApply,
-        hatToggleOffApply,
-        hatOffAfterToggle,
-        hpOffPanel,
-        hpOnApply,
-        hpOnPanel,
-        hpModelApply,
-        hpColorApply,
-        hpOffApply,
-        hpBearPanel,
-        hpEarPanel,
-        zeroLegacySwitchesAbsent,
-        scaleInitial,
-        opacityInitial,
-        scaleSliderApply,
-        scaleNumberApply,
-        scaleClampApply,
-        scaleAfterSlider,
-        scaleAfterNumber,
-        scaleAfterClamp,
-        opacityApply,
-        opacityAfterSlider,
-        liveClosedDelta,
-        roomInit,
-        roomEditedState,
-        roomEmptyJoined,
-        roomEmptyLeft,
-        roomAutoOff,
-        roomAutoOn,
-        roomJoined,
-        roomConnected,
-        roomLeft,
         zeroInteractHidden,
-        zeroHatHidden,
-        zeroHeadphonesHidden,
-        zeroRoomDisabled,
         zeroTheme,
         zeroSwitch,
         zeroSwitchAfterPrefs,
@@ -3152,145 +2732,7 @@ async function runTests(port, baseUrl) {
 
     assert(menuChecks.builtinInteractVisible && menuChecks.builtinTheme === 'warm', `Builtin menu check failed: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.pendingSwitch === '让一二交班' && menuChecks.pendingSwitchAfterPrefs === '让一二交班', `Pending handoff menu label failed: ${JSON.stringify(menuChecks)}`);
-    assert(menuChecks.hpModels.join() === 'airpodsMax,earPods,beihaiBear', `Headphone models mismatch: ${JSON.stringify(menuChecks.hpModels)}`);
-    assert(menuChecks.hpColors.join() === 'silver,midnight,starlight,blue,purple,orange' && menuChecks.hpChecked === 'purple',
-      `Headphone colors mismatch: ${JSON.stringify(menuChecks)}`);
-    assert(
-      menuChecks.hatOffPanel?.rootText === '帽子' && menuChecks.hatOffPanel?.open === true
-        && menuChecks.hatOffPanel?.toggleRole === 'menuitemcheckbox' && menuChecks.hatOffPanel?.toggleChecked === 'false'
-        && menuChecks.hatOffPanel?.switchTrack && menuChecks.hatOffPanel?.optionsHidden === true
-        && menuChecks.hatOffPanel?.visibleStyles === 0 && menuChecks.hatOffPanel?.checkedStyles === 0,
-      `Hat off panel should show only the switch: ${JSON.stringify(menuChecks.hatOffPanel)}`,
-    );
-    assert(
-      menuChecks.hatToggleOnApply?.action?.hat === 'wizard' && menuChecks.hatToggleOnApply?.rootVisible === true
-        && menuChecks.hatToggleOnApply?.panelOpen === true,
-      `Hat toggle while off should wear remembered style: ${JSON.stringify(menuChecks.hatToggleOnApply)}`,
-    );
-    assert(
-      menuChecks.hatOnState?.toggleChecked === 'true' && menuChecks.hatOnState?.optionsHidden === false
-        && menuChecks.hatOnState?.divider === 'solid' && menuChecks.hatOnState?.styleLabel === '款式'
-        && menuChecks.hatOnState?.styles === 8 && menuChecks.hatOnState?.santaChecked === 'true'
-        && menuChecks.hatOnState?.checkedCount === 1,
-      `Hat on panel mismatch: ${JSON.stringify(menuChecks.hatOnState)}`,
-    );
-    assert(menuChecks.hatApply?.action?.hat === 'crown' && menuChecks.hatApply?.panelOpen === true,
-      `Hat style apply mismatch: ${JSON.stringify(menuChecks.hatApply)}`);
-    assert(
-      menuChecks.hatToggleOffApply?.action?.hat === 'none' && menuChecks.hatToggleOffApply?.rootVisible === true,
-      `Hat toggle off action mismatch: ${JSON.stringify(menuChecks.hatToggleOffApply)}`,
-    );
-    assert(
-      menuChecks.hatOffAfterToggle?.panelOpen === true && menuChecks.hatOffAfterToggle?.toggleChecked === 'false'
-        && menuChecks.hatOffAfterToggle?.optionsHidden === true && menuChecks.hatOffAfterToggle?.visibleStyles === 0,
-      `Hat options should collapse after toggling off: ${JSON.stringify(menuChecks.hatOffAfterToggle)}`,
-    );
-    assert(
-      menuChecks.hpOffPanel?.open === true && menuChecks.hpOffPanel?.toggleRole === 'menuitemcheckbox'
-        && menuChecks.hpOffPanel?.toggleChecked === 'false' && menuChecks.hpOffPanel?.optionsHidden === true
-        && menuChecks.hpOffPanel?.visibleModels === 0 && menuChecks.hpOffPanel?.visibleColors === 0,
-      `Headphones off panel should show only the switch: ${JSON.stringify(menuChecks.hpOffPanel)}`,
-    );
-    assert(
-      menuChecks.hpOnApply?.action?.headphones === true && menuChecks.hpOnApply?.rootVisible === true
-        && menuChecks.hpOnApply?.panelOpen === true,
-      `Headphones toggle while off should wear remembered pair: ${JSON.stringify(menuChecks.hpOnApply)}`,
-    );
-    assert(
-      menuChecks.hpOnPanel?.toggleChecked === 'true' && menuChecks.hpOnPanel?.optionsHidden === false
-        && menuChecks.hpOnPanel?.models === 3 && menuChecks.hpOnPanel?.colors === 6
-        && menuChecks.hpOnPanel?.switches === 1 && menuChecks.hpOnPanel?.checkedModel === 'airpodsMax'
-        && menuChecks.hpOnPanel?.checkedColor === 'purple',
-      `Headphones on panel mismatch: ${JSON.stringify(menuChecks.hpOnPanel)}`,
-    );
-    assert(
-      menuChecks.hpModelApply?.action?.headphoneModel === 'beihaiBear' && menuChecks.hpModelApply?.panelOpen === true
-        && menuChecks.hpColorApply?.action?.headphoneColor === 'blue' && menuChecks.hpColorApply?.panelOpen === true,
-      `Headphone apply mismatch: ${JSON.stringify({ m: menuChecks.hpModelApply, c: menuChecks.hpColorApply })}`,
-    );
-    assert(
-      menuChecks.hpOffApply?.action?.headphones === false && menuChecks.hpOffApply?.rootVisible === true,
-      `Headphones toggle off action mismatch: ${JSON.stringify(menuChecks.hpOffApply)}`,
-    );
-    assert(
-      menuChecks.hpOnPanel?.height === menuChecks.hpBearPanel?.height
-        && menuChecks.hpOnPanel?.height === menuChecks.hpEarPanel?.height
-        && menuChecks.hpBearPanel?.colors === 4 && menuChecks.hpBearPanel?.checkedModel === 'beihaiBear'
-        && menuChecks.hpBearPanel?.checkedColor === 'bear-pink'
-        && menuChecks.hpEarPanel?.models === 3 && menuChecks.hpEarPanel?.colors === 0
-        && menuChecks.hpEarPanel?.placeholder === '这个型号没有配色'
-        && menuChecks.hpEarPanel?.checkedModel === 'earPods',
-      `Headphone panel height stability / placeholder mismatch: ${JSON.stringify({ on: menuChecks.hpOnPanel, bear: menuChecks.hpBearPanel, ear: menuChecks.hpEarPanel })}`,
-    );
-    assert(menuChecks.scaleInitial?.min === '25' && menuChecks.scaleInitial?.max === '150' && menuChecks.scaleInitial?.number === '100',
-      `Scale slider bounds mismatch: ${JSON.stringify(menuChecks.scaleInitial)}`);
-    assert(menuChecks.opacityInitial?.min === '10' && menuChecks.opacityInitial?.max === '100' && menuChecks.opacityInitial?.number === '100',
-      `Opacity slider bounds mismatch: ${JSON.stringify(menuChecks.opacityInitial)}`);
-    assert(menuChecks.zeroLegacySwitchesAbsent === true, 'Legacy standalone root switches should be gone');
-    assert(menuChecks.scaleSliderApply?.scale === 80 && menuChecks.scaleAfterSlider?.number === '80' && menuChecks.scaleAfterSlider?.open,
-      `Scale slider apply mismatch: ${JSON.stringify({ a: menuChecks.scaleSliderApply, s: menuChecks.scaleAfterSlider })}`);
-    assert(menuChecks.scaleNumberApply?.scale === 120 && menuChecks.scaleAfterNumber?.slider === '120',
-      `Scale number apply mismatch: ${JSON.stringify({ a: menuChecks.scaleNumberApply, s: menuChecks.scaleAfterNumber })}`);
-    assert(menuChecks.scaleClampApply?.scale === 150 && menuChecks.scaleAfterClamp?.slider === '150' && menuChecks.scaleAfterClamp?.number === '150',
-      `Scale clamp mismatch: ${JSON.stringify({ a: menuChecks.scaleClampApply, s: menuChecks.scaleAfterClamp })}`);
-    assert(menuChecks.opacityApply?.opacity === 30 && menuChecks.opacityAfterSlider?.number === '30' && menuChecks.opacityAfterSlider?.open,
-      `Opacity slider apply mismatch: ${JSON.stringify({ a: menuChecks.opacityApply, s: menuChecks.opacityAfterSlider })}`);
-    assert(menuChecks.roomInit.background !== menuChecks.roomLeft.background, 'Join and leave need distinct colors');
-    for (const [state, label, disabled] of [
-      [menuChecks.roomInit, '退出房间', false],
-      [menuChecks.roomEditedState, '退出房间', false],
-      [menuChecks.roomEmptyJoined, '退出房间', false],
-      [menuChecks.roomEmptyLeft, '加入房间', true],
-      [menuChecks.roomJoined, '退出房间', false],
-      [menuChecks.roomConnected, '退出房间', false],
-      [menuChecks.roomLeft, '加入房间', false],
-    ]) {
-      assert(state.single && state.noStatus && state.label === label && state.disabled === disabled
-        && state.background === (label === '退出房间' ? menuChecks.roomInit : menuChecks.roomLeft).background
-        && state.position[2] > 0 && JSON.stringify(state.position) === JSON.stringify(menuChecks.roomInit.position),
-        'Unexpected room action or position: ' + JSON.stringify(state));
-    }
-    assert(
-      menuChecks.roomInit?.open && menuChecks.roomInit?.inRoot && menuChecks.roomInit?.noSubmenu
-        && menuChecks.roomInit?.rootOpen
-        && menuChecks.roomInit?.code === 'yierbubu' && menuChecks.roomInit?.nick === '一二'
-        && menuChecks.roomInit?.autoChecked === 'true' && menuChecks.roomInit?.fields === 2
-        && menuChecks.roomInit?.legacySettingsButton === false,
-      `Room panel initial state mismatch: ${JSON.stringify(menuChecks.roomInit)}`,
-    );
-    assert(
-      menuChecks.roomEditedState?.title === '退出「yierbubu」'
-        && menuChecks.roomEditedState?.lastDraft?.args?.room === 'newroom'
-        && menuChecks.roomEditedState?.lastDraft?.args?.nickname === '布布',
-      `Room draft auto-save mismatch: ${JSON.stringify(menuChecks.roomEditedState)}`,
-    );
-    assert(
-      menuChecks.roomAutoOff?.checked === 'false' && menuChecks.roomAutoOff?.last?.args?.autoJoin === false
-        && menuChecks.roomAutoOn?.checked === 'true' && menuChecks.roomAutoOn?.last?.args?.autoJoin === true,
-      `Room auto-join toggle mismatch: ${JSON.stringify({ off: menuChecks.roomAutoOff, on: menuChecks.roomAutoOn })}`,
-    );
-    assert(
-      menuChecks.roomJoined?.lastJoin?.args?.room === 'newroom' && menuChecks.roomJoined?.lastJoin?.args?.nickname === '布布'
-        && menuChecks.roomJoined?.lastJoin?.args?.autoJoin === true
-        && menuChecks.roomJoined?.panelOpen === true && menuChecks.roomJoined?.code === 'newroom'
-        && menuChecks.roomJoined?.nick === '布布',
-      `Room join mismatch: ${JSON.stringify(menuChecks.roomJoined)}`,
-    );
-    assert(
-      menuChecks.roomConnected?.title === '退出「newroom」' && menuChecks.roomConnected?.autoChecked === 'true',
-      `Room connected state mismatch: ${JSON.stringify(menuChecks.roomConnected)}`,
-    );
-    assert(
-      menuChecks.roomLeft?.lastLeave?.cmd === 'leave_companion'
-        && menuChecks.roomLeft?.panelOpen === true
-        && menuChecks.roomLeft?.code === 'newroom' && menuChecks.roomLeft?.nick === '布布',
-      `Room leave mismatch: ${JSON.stringify(menuChecks.roomLeft)}`,
-    );
-    assert(menuChecks.liveClosedDelta === 0, `Live adjustments (including room join/leave) should not close the menu: ${menuChecks.liveClosedDelta}`);
-
     assert(menuChecks.zeroInteractHidden && menuChecks.zeroTheme === 'cool' && menuChecks.zeroSwitch === '叫小芽来顶班', `0-action external menu failed: ${JSON.stringify(menuChecks)}`);
-    assert(menuChecks.zeroHatHidden && menuChecks.zeroHeadphonesHidden && menuChecks.zeroRoomDisabled,
-      `0-action external menu should hide builtin-only submenus: ${JSON.stringify(menuChecks)}`);
     assert(menuChecks.zeroSwitchAfterPrefs === '叫小芽来顶班', 'pet-preferences must not clobber external pack menu label');
     assert(menuChecks.zeroFit.width < menuChecks.builtinFit.width - 100, `0-action menu width should collapse to root-only: ${menuChecks.zeroFit.width} vs ${menuChecks.builtinFit.width}`);
     assert(menuChecks.customInteractVisible && menuChecks.customPanelVisible, 'Custom interact submenu should open');
@@ -3339,7 +2781,7 @@ async function runTests(port, baseUrl) {
   }
   const { checkCompanionUI } = await import('./companion-ui.mjs');
   await checkCompanionUI(withPage, port, baseUrl, menuMockScript);
-  results.push('desktop-peer-window-upstream-features', 'desktop-companion-room-writes', 'desktop-companion-room-input');
+  results.push('desktop-peer-window-upstream-features', 'desktop-companion-menu', 'desktop-companion-room-writes', 'desktop-companion-room-input');
   return results;
 }
 

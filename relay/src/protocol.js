@@ -9,7 +9,8 @@
  * c→s   op            {op}                      协作事件，广播 + 记进状态页
  *                                                （op / anim / touch / state 四类都会落事件流水）
  * c→s   inputStats    {stats:{date,keys,clicks,scrolls,mousePx}} 设备本地当日累计，仅供中继日榜
- * c→s   anim          {kind, on}
+ * c→s   actionCatalog {actions:[{kind, label, character?, ms 或 holdMs}]} 只供工作台
+ * c→s   anim          {kind, on, ms?}
  * c→s   animOff       {}                        测试入口用：结束当前动作
  * c→s   touch         {target, kind, x, y, on, to?}
  * c→s   watch         {}                        状态页订阅快照，不进房间
@@ -39,6 +40,7 @@ const LIMITS = {
   version: 16,
   // 内置动作名很短，但外部角色包的动作 id 直接作为 anim kind 透传，最长 64 字节。
   animKind: 64,
+  actions: 64,
   packId: 64,
   memberId: 64,
 };
@@ -53,6 +55,9 @@ const ACTION_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 function isActionId(kind) {
   return typeof kind === 'string' && ACTION_ID.test(kind);
 }
+
+// 进出场是连接事件，不属于可点播的客户端动作。
+const LIFECYCLE = new Map([['entrance', '刚进场'], ['exit', '下班离场']]);
 
 /** 角色选择（支持外部角色包）：{packId, memberId}。缺省/非法返回 null。 */
 function parseSelection(value) {
@@ -78,28 +83,6 @@ function parseHeadphones(value) {
     : '';
   return { on: value.on, color, model };
 }
-
-/** 待机动画的中文名。页面渲染「当前：…」和服务端记操作流水共用这一份措辞。 */
-const IDLE_TEXT = {
-  fishing: '在摸鱼',
-  phone: '在偷偷玩手机',
-  tea: '在喝茶',
-  boba: '在喝珍珠奶茶',
-  cola: '在喝可乐',
-  noodle: '在吃泡面',
-  drumstick: '在啃鸡腿',
-  cookie: '在吃饼干',
-  cheekRub: '在揉脸',
-  whistle: '在吹口哨',
-  nosePick: '在抠鼻子',
-  cellExperiment: '在做实验',
-  sleep: '趴着睡',
-  stretch: '在伸懒腰',
-  headStack: '在玩叠叠乐',
-  makeup: '在补妆',
-  entrance: '刚进场',
-  exit: '下班离场',
-};
 
 function clip(value, fallback, max) {
   return String(value ?? fallback).slice(0, max);
@@ -236,16 +219,24 @@ function clampCoordinate(value) {
 function parseActionCatalog(actions) {
   const result = new Map();
   if (!Array.isArray(actions)) return result;
-  for (const item of actions.slice(0, 64)) {
-    if (!isActionId(item?.kind) || item.kind === 'entrance' || item.kind === 'exit') continue;
+  for (const item of actions.slice(0, LIMITS.actions)) {
+    if (!isActionId(item?.kind) || LIFECYCLE.has(item.kind)) continue;
     const label = typeof item.label === 'string' ? item.label.trim().replace(/^正在/, '').slice(0, 32) : '';
-    if (!label || !Number.isInteger(item.ms) || item.ms < 100 || item.ms > 60000) continue;
-    result.set(item.kind, { kind: item.kind, label, ms: item.ms });
+    // ms 是播放截止时间，holdMs 只供测试员安排显式结束。两者必须且只能提供一个。
+    if (!label || Object.hasOwn(item, 'ms') === Object.hasOwn(item, 'holdMs')) continue;
+    const field = Object.hasOwn(item, 'ms') ? 'ms' : 'holdMs';
+    const duration = item[field];
+    if (!Number.isInteger(duration) || duration < 100 || duration > 60000) continue;
+    const action = { kind: item.kind, label, [field]: duration };
+    if (typeof item.character === 'string' && item.character.trim()) {
+      action.character = item.character.trim().slice(0, LIMITS.character);
+    }
+    result.set(item.kind, action);
   }
   return result;
 }
 
 module.exports = {
   parseActionCatalog,
-  IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parsePreferences, parseSelection,
+  LIFECYCLE, LIMITS, applyState, clampCoordinate, clip, isActionId, parseHeadphones, parseHello, parsePreferences, parseSelection,
 };

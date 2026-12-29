@@ -2,7 +2,8 @@ import type { Character } from './bearScene';
 import type { ActionRegistry } from './characters/actions';
 import type { IdleKind } from './idleActions';
 import { isAiAction } from './aiMotion';
-import { isMenuIdle, isShortIdle } from './idleController';
+import { isMenuIdle } from './companion/actionCatalog';
+import { isShortIdle } from './idleController';
 
 type DeferredInteraction =
   | { type: 'member'; id: string }

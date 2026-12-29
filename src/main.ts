@@ -1,5 +1,4 @@
 import { BUILTIN_HAT_ID, accessoryStorageKey, type SavedAccessoryState } from './accessories';
-import { aiAnimations } from './aiMotion';
 import './style.css';
 import { AiReminders, AiReactionEvent } from './aiReminders';
 import { idleInterval, MotionCadence } from './renderCadence';
@@ -34,11 +33,12 @@ import { smoothStep } from './drawUtils';
 import { deskIdleFrameMs, type IdleKind } from './idleActions';
 import { drawHat, loadHats, isHat, type HatId } from './hat';
 import { createPeerBridge } from './companion/peerBridge';
-import { readPeerHeadphones, type PeerHeadphones } from './companion/peerHeadphones';
+import { isAway, isMenuIdle, petActionCatalog } from './companion/actionCatalog';
+import { createAudioPublisher, syncPeerHeadphones } from './companion/peerHeadphones';
 import { sendAnim, sendIdle, sendTouch, onPeerTouch, type AnimPayload } from './companion/touchRelay';
 import { PeerState } from './companion/peerState';
 import {
-  IdleController, builtinShortIdleActions, isAway, isMenuIdle, idleDescription, isFishingVisible, isShortIdle, type InteractionMode, type ShortIdleKind,
+  IdleController, builtinShortIdleActions, idleDescription, isFishingVisible, isShortIdle, type InteractionMode, type ShortIdleKind,
 } from './idleController';
 import { InteractionController } from './interactionController';
 import { earPodsFallMs, headphoneFlightMs } from './headStackMotion';
@@ -186,10 +186,7 @@ async function startBearScene(
   const { headphones } = accessories;
   const music = new SceneMusic(updateSceneLabel, render, () => frameId !== null);
   let startupPreferences: PetPreferences | undefined;
-  /** 最近一次同步给陪伴中继的耳机状态（`on:model:color`），用来去重。 */
-  let lastPublishedHeadphones = '';
-  /** 最近一次同步给陪伴中继的听歌状态，用来去重。 */
-  let lastPublishedMusic: boolean | null = null;
+  const audioPublisher = !peerMode && tauri ? createAudioPublisher() : null;
   let projectionEnabled = projectionControl.checked;
   const initialLayout: KeyboardLayout = layoutControl && isKeyboardLayout(layoutControl.value)
     ? layoutControl.value : defaultKeyboardLayout;
@@ -335,13 +332,7 @@ async function startBearScene(
 
   if (tauri) {
     const { core } = tauri;
-    if (!peerMode) {
-      const actions = Object.entries({ ...builtinShortIdleActions, ...aiAnimations }).flatMap(([kind, action]) => {
-        if (!action || !isShortIdle(kind)) return [];
-        return [{ kind, label: idleDescription(kind).replace(/^正在/, ''), ms: action.durationMs, ai: isAiAction(kind) }];
-      });
-      void core.invoke('register_pet_actions', { actions }).catch(console.warn);
-    }
+    if (!peerMode) void core.invoke('register_pet_actions', { actions: petActionCatalog() }).catch(console.warn);
     try {
       // Subscribe before fetching the initial state so a change during startup isn't lost.
       let powerEvent = false;
@@ -894,7 +885,7 @@ async function startBearScene(
     }
     advanceHeadphones(now);
     // 待机取消等路径会在不走 updateSceneLabel 的情况下把耳机戴回去，这里兜底同步给陪伴模式。
-    publishHeadphones();
+    audioPublisher?.headphones(headphones, !!activeVectorRuntime);
     if (exitStartedAt !== null) {
       const elapsed = Math.min(now - exitStartedAt, exitDuration);
       fishingFrameVisible = false;
@@ -1055,41 +1046,9 @@ async function startBearScene(
     return characters.querySelector<HTMLInputElement>('input:checked')?.value === '布布' ? '布布' : '一二';
   }
 
-  /**
-   * 把本机耳机的可见状态同步给陪伴模式：对端窗口据此播放戴/摘过渡。
-   * 只在主窗发；对方窗口的耳机由对端 state 驱动，不反向广播。
-   * 戴着/正在戴 = on，摘下/正在摘 = off，对端按自己的时钟补齐过渡动画。
-   */
-  function publishHeadphones(): void {
-    if (peerMode || !tauri) return;
-    const on = !activeVectorRuntime && (headphones.phase === 'puttingOn' || headphones.phase === 'wearing');
-    const model = headphones.configuredModel;
-    const color = headphones.configuredColor ?? '';
-    const key = `${on ? 1 : 0}:${model}:${color}`;
-    if (key === lastPublishedHeadphones) return;
-    lastPublishedHeadphones = key;
-    void tauri.core.invoke('set_companion_headphones', { on, model, color }).catch(() => {
-      if (lastPublishedHeadphones === key) lastPublishedHeadphones = '';
-    });
-  }
-
-  /**
-   * 把本机「戴着耳机正在听歌」同步给陪伴模式：对端窗口据此播放摇摆和音符。
-   * 只在主窗发；对方窗口的状态由对端 state 驱动（applyPeerMusic）。
-   */
-  function publishMusic(): void {
-    if (peerMode || !tauri) return;
-    const playing = music.active;
-    if (playing === lastPublishedMusic) return;
-    lastPublishedMusic = playing;
-    void tauri.core.invoke('set_companion_music', { playing }).catch(() => {
-      if (lastPublishedMusic === playing) lastPublishedMusic = null;
-    });
-  }
-
   function updateSceneLabel(): void {
-    publishHeadphones();
-    publishMusic();
+    audioPublisher?.headphones(headphones, !!activeVectorRuntime);
+    audioPublisher?.music(music.active);
     if (activeVectorRuntime) {
       canvas.setAttribute('aria-label', runtimeHost.member.name);
       return;
@@ -1519,7 +1478,7 @@ async function startBearScene(
     if (!activeVectorRuntime && handoff && !isShortIdle(kind)) return;
     const binding = interactions.request(kind, actionRegistry, handoff, interactionMode() === 'locked');
     if (!binding) {
-      if (activeVectorRuntime || handoff || (!isMenuIdle(kind) && !(isAiAction(kind) && aiAnimations[kind]))) return;
+      if (activeVectorRuntime || handoff || (!isMenuIdle(kind) && !(isAiAction(kind) && isShortIdle(kind)))) return;
       if (interactionMode() === 'locked') {
         interactions.deferAction(kind);
         return;
@@ -2025,11 +1984,12 @@ async function startBearScene(
     return true;
   }
 
-  if (!peerMode) {
   window.addEventListener('pointermove', (event) => {
-    if (event.pointerType !== 'mouse' || !inputEnabled) return;
+    if (event.pointerType !== 'mouse' || (!peerMode && !inputEnabled)) return;
     const gesture = cheekPinchGesture?.pointerId === event.pointerId ? cheekPinchGesture
       : headRubGesture?.pointerId === event.pointerId ? headRubGesture : null;
+    // 对端窗口只接收本地揉头和捏脸，其他键鼠动作由远端驱动。
+    if (peerMode && !gesture) return;
     // Capture and activity have already been handled for this frame.
     // A release must still end the gesture even with a pending sample.
     if (gesture?.sample?.pending && frameId !== null && (event.buttons & 1)) {
@@ -2037,8 +1997,10 @@ async function startBearScene(
       gesture.sample.clientY = event.clientY;
       return;
     }
-    recordActivity();
-    if (isInteractionBlocked()) return;
+    if (!peerMode) {
+      recordActivity();
+      if (isInteractionBlocked()) return;
+    }
     if (gesture) {
       if ((event.buttons & 1) === 0) {
         const stopped = gesture === cheekPinchGesture ? stopCheekPinch() : stopHeadRub();
@@ -2112,14 +2074,13 @@ async function startBearScene(
     pointer = next;
   });
 
-  document.documentElement.addEventListener('pointerleave', (event) => {
+  if (!peerMode) document.documentElement.addEventListener('pointerleave', (event) => {
     if (event.pointerType !== 'mouse') return;
     recordActivity();
     if (nativeMouse || !pointer) return;
     resetPointer();
     scheduleMotion();
   });
-  }
 
   function scenePoint(
     { clientX, clientY }: Pick<PointerEvent, 'clientX' | 'clientY'>, box = stage.getBoundingClientRect(),
@@ -2271,19 +2232,18 @@ async function startBearScene(
 
   if (!petWindow) canvas.addEventListener('pointerleave', () => canvas.classList.remove('head-rub-hover'));
 
-  if (!peerMode) {
   canvas.addEventListener('pointerdown', (event) => {
     if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null || pendingExit) return;
     if (finishAway()) return;
-    if (!inputEnabled || isInteractionBlocked()) {
+    if (!peerMode && (!inputEnabled || isInteractionBlocked())) {
       if (event.isPrimary) startPetDragging();
       return;
     }
     const point = scenePoint(event);
-    const key = fishingFrameVisible || interactions.handoff || entranceStartedAt !== null || teamSession !== null
+    const key = peerMode || fishingFrameVisible || interactions.handoff || entranceStartedAt !== null || teamSession !== null
       ? undefined : keyAtPoint(point.x, point.y, workstation.devicesFacePet, workstation.keyboardLayout);
     if (!key) {
-      if (activeVectorRuntime && event.isPrimary && event.pointerType === 'mouse' && actionRegistry.hasAnyPointerGesture()) {
+      if (!peerMode && activeVectorRuntime && event.isPrimary && event.pointerType === 'mouse' && actionRegistry.hasAnyPointerGesture()) {
         const hit = findHitRegionAt(ctx, hitRegions, sceneToCanvas.transformPoint(point));
         if (hit && actionRegistry.hasPointerArea(hit.id)) {
           cadence.input();
@@ -2307,9 +2267,9 @@ async function startBearScene(
           return;
         }
       }
-      const canPinch = !activeVectorRuntime && Boolean(actionRegistry.matchPointerGesture('cheek', 'drag'));
-      const canRub = !activeVectorRuntime && Boolean(actionRegistry.matchPointerGesture('head', 'drag'));
-      if (event.isPrimary && event.pointerType === 'mouse' && canPinch && !idle.active && !idle.exit && isOnCheek(point)) {
+      const canPinch = peerMode || (!activeVectorRuntime && !idle.active && !idle.exit && Boolean(actionRegistry.matchPointerGesture('cheek', 'drag')));
+      const canRub = peerMode || (!activeVectorRuntime && Boolean(actionRegistry.matchPointerGesture('head', 'drag')));
+      if (event.isPrimary && event.pointerType === 'mouse' && canPinch && isOnCheek(point)) {
         cadence.input();
         canvas.setPointerCapture(event.pointerId);
         cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
@@ -2356,6 +2316,7 @@ async function startBearScene(
     }
     if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
     if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
+    if (peerMode) return;
     if (pendingKeyTap?.pointerId === event.pointerId) {
       finishKeyTap(event.type === 'pointerup' && event.button === 0 && !movedPastTap(event, pendingKeyTap.start));
     }
@@ -2374,7 +2335,7 @@ async function startBearScene(
   };
   window.addEventListener('pointerup', endPointer);
   window.addEventListener('pointercancel', endPointer);
-  window.addEventListener('pointerdown', (event) => {
+  if (!peerMode) window.addEventListener('pointerdown', (event) => {
     recordActivity();
     if (nativeMouse || event.pointerType !== 'mouse' || !inputEnabled || exitStartedAt !== null || interactionMode() !== 'normal') return;
     if (event.target instanceof Element && header.contains(event.target)) return;
@@ -2385,19 +2346,20 @@ async function startBearScene(
     if (button === 'middle' && event.target === canvas) event.preventDefault();
     setMouseButton(button, true);
   });
-  window.addEventListener('pointerup', recordActivity, true);
-  window.addEventListener('wheel', recordActivity, { passive: true });
+  if (!peerMode) {
+    window.addEventListener('pointerup', recordActivity, true);
+    window.addEventListener('wheel', recordActivity, { passive: true });
+  }
   canvas.addEventListener('lostpointercapture', (event) => {
     const isGesture = cheekPinchGesture?.pointerId === event.pointerId || headRubGesture?.pointerId === event.pointerId || pendingKeyTap?.pointerId === event.pointerId;
     if (!isGesture || (event.buttons & 1) === 0) endPointer(event);
   });
-  window.addEventListener('mouseup', (event) => {
+  if (!peerMode) window.addEventListener('mouseup', (event) => {
     if (event.button !== 0) return;
     if (stopCheekPinch()) scheduleMotion();
     if (stopHeadRub()) scheduleMotion();
     if (pendingKeyTap) finishKeyTap(!movedPastTap(event, pendingKeyTap.start));
   });
-  }
 
   function clearInput(cancelGestures: boolean, resetNativeMouse: boolean): void {
     if (cancelGestures) finishVectorGesture(true);
@@ -2660,10 +2622,6 @@ async function startBearScene(
     void petWindow.listen<boolean>('pet-partner-help', ({ payload }) => {
       triggerPartnerHelp(Boolean(payload));
     });
-    void petWindow.listen<{ kind?: string; ms?: number | null }>('peer-action', ({ payload }) => {
-      // 对方在右键菜单里对我触发的动作（叠叠乐）：像本机点菜单一样演；startIdle 会广播 anim 给对方。
-      if (payload?.kind === 'headStack' && !awayKind()) triggerInteraction('headStack');
-    });
     void petWindow.listen('pet-exit', () => {
       if (exitStartedAt !== null || pendingExit) return;
       activation.beginExit();
@@ -2711,6 +2669,10 @@ async function startBearScene(
       }
       beginExitAnimation(now);
     });
+    void petWindow.listen<{ kind?: string; ms?: number | null }>('peer-action', ({ payload }) => {
+      // 对方在右键菜单里对我触发的动作（叠叠乐）：像本机点菜单一样演；startIdle 会广播 anim 给对方。
+      if (payload?.kind === 'headStack' && !awayKind()) triggerInteraction('headStack');
+    });
     void onPeerTouch((payload) => {
       if (payload.target !== 'peer') return;
       setRemoteTouch(payload.kind === 'rub' ? 'head' : 'cheek', payload.x, payload.y, payload.on);
@@ -2741,53 +2703,6 @@ async function startBearScene(
     interactions.reset(next);
     syncActiveMember(legacyCharacterToRef(next).memberId);
     updateSceneLabel();
-  }
-
-  /**
-   * 对端耳机状态：首帧直接到位（和角色/帽子一样不播过渡）；
-   * 之后变化按本机时钟播戴/摘过渡，和主窗的节奏一致。
-   * 型号也随 state 同步：北海巨熊 / BearPods 在对方窗口上按同一型号和配色绘制。
-   */
-  function applyPeerHeadphones(next: PeerHeadphones, first: boolean): void {
-    const { on: nextOn, model, color } = next;
-    const modelChanged = headphones.configuredModel !== model;
-    const colorChanged = headphones.configuredColor !== color;
-    headphones.configuredModel = model;
-    headphones.configuredColor = color;
-    if (first) {
-      headphones.snapTo(nextOn, model, color);
-      return;
-    }
-    if (nextOn !== headphones.desired) {
-      if (nextOn && idle.active && !actionRequiresHeadphonesOff(idle.active.kind)) {
-        // 和主窗 setHeadphonesEnabled 一致：打开耳机时收起可直接戴着演的动作（喝茶等），马上戴耳机。
-        idle.reset();
-      }
-      headphones.setDesired(nextOn, performance.now(), isHeadphonePutOnBlocked());
-      updateSceneLabel();
-      render();
-      scheduleMotion();
-      return;
-    }
-    if (nextOn && modelChanged) {
-      // 戴着时远端换了型号：和主窗一致，先摘下旧型号再用新型号戴上。
-      headphones.setDesired(true, performance.now(), isHeadphonePutOnBlocked());
-      updateSceneLabel();
-      render();
-      scheduleMotion();
-      return;
-    }
-    if (nextOn && colorChanged) {
-      // 只换配色（未戴时只记配置）：戴着时立即重画（带 selection 的 state 分支不会主动 render）。
-      updateSceneLabel();
-      render();
-      scheduleMotion();
-    }
-  }
-
-  /** 听歌状态过渡：本机媒体事件和对端 state 共用。 */
-  function applyPeerMusic(playing: boolean, first: boolean): void {
-    music.syncPeer(playing, first);
   }
 
   /** 对端窗口切运行时（换外部包 / 切回内置）时，清掉上一个运行时留下的待机与过渡状态。 */
@@ -2843,10 +2758,13 @@ async function startBearScene(
         hat = nextHat;
         if (hat !== 'none') void loadHats().then(render).catch(console.error);
       }
-      const nextHeadphones = readPeerHeadphones(payload);
-      if (nextHeadphones) applyPeerHeadphones(nextHeadphones, first);
-      if (typeof payload.music === 'boolean') applyPeerMusic(payload.music, first);
-      if (!first && (hatChanged || layoutChanged)) render();
+      const headphonesChanged = syncPeerHeadphones(payload, first, headphones, idle, isHeadphonePutOnBlocked);
+      if (typeof payload.music === 'boolean') music.syncPeer(payload.music, first);
+      if (headphonesChanged) {
+        updateSceneLabel();
+        scheduleMotion();
+      }
+      if (headphonesChanged || (!first && (hatChanged || layoutChanged))) render();
     },
     builtin: applyPeerBuiltinCharacter,
     external(selection, fallback, pack, createVectorPackRuntime) {
@@ -3092,10 +3010,8 @@ async function startBearScene(
   function playTouchFromMenu(kind: 'rub' | 'pinch' | 'headStack'): void {
     if (exitStartedAt !== null) return;
     if (kind === 'headStack') {
-      // 对方离开时主窗会拒绝这次点播，本地也要保留同一段离开动画。
+      // 仅工作台虚拟成员在这里预演，真人等待对方主窗广播 onAnim。
       if (awayKind()) return;
-      // 右键对方窗口点的叠叠乐：和收到远端 anim 一样走 setPeerIdle —— 对对方角色触发，
-      // 耳机被拍落、不可打断、退场与主窗一致；对端主窗由定向帧自己演，再广播回来对齐。
       setPeerIdle('headStack', true, builtinShortIdleActions.headStack.durationMs);
       return;
     }
@@ -3129,74 +3045,6 @@ async function startBearScene(
     window.requestAnimationFrame(swing);
   }
 
-  if (peerMode) {
-    canvas.addEventListener('pointerdown', (event) => {
-      if (event.button !== 0 || (event.ctrlKey && navigator.platform.startsWith('Mac')) || exitStartedAt !== null) return;
-      const point = scenePoint(event);
-      const mouse = event.isPrimary && event.pointerType === 'mouse';
-      if (mouse && isOnCheek(point)) {
-        cadence.input();
-        canvas.setPointerCapture(event.pointerId);
-        cheekPinchGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
-        cheekPinch.returning = false;
-        noteGestureActive(true);
-        resetPointer();
-        resetMouseButtons();
-        clearMouseClickEffects(80);
-        canvas.classList.remove('head-rub-hover');
-        canvas.classList.add('head-rubbing');
-        status.textContent = `正在捏${character}的脸`;
-        updateSceneLabel();
-        scheduleMotion();
-      } else if (mouse && isOnHead(point)) {
-        cadence.input();
-        canvas.setPointerCapture(event.pointerId);
-        headRubGesture = { pointerId: event.pointerId, start: point, offset: { x: 0, y: 0 } };
-        noteGestureActive(true);
-        resetPointer();
-        resetMouseButtons();
-        clearMouseClickEffects(80);
-        canvas.classList.remove('head-rub-hover');
-        canvas.classList.add('head-rubbing');
-        status.textContent = `正在揉${character}的头`;
-        scheduleMotion();
-      } else if (event.isPrimary) {
-        resetMouseButtons();
-        clearMouseClickEffects(80);
-        startPetDragging();
-      }
-    });
-    window.addEventListener('pointermove', (event) => {
-      const gesture = cheekPinchGesture?.pointerId === event.pointerId ? cheekPinchGesture
-        : headRubGesture?.pointerId === event.pointerId ? headRubGesture : null;
-      if (!gesture) return;
-      if ((event.buttons & 1) === 0) {
-        const stopped = gesture === cheekPinchGesture ? stopCheekPinch() : stopHeadRub();
-        if (stopped) scheduleMotion();
-        return;
-      }
-      if (!canvas.hasPointerCapture(event.pointerId)) canvas.setPointerCapture(event.pointerId);
-      const sample = gesture.sample ??= {
-        clientX: event.clientX, clientY: event.clientY, bounds: canvas.getBoundingClientRect(), pending: true,
-      };
-      sample.clientX = event.clientX;
-      sample.clientY = event.clientY;
-      sample.pending = true;
-      if (frameId === null && !updateGestureOffset(gesture)) return;
-      scheduleMotion();
-    });
-    const endPeerPointer = (event: PointerEvent) => {
-      if (cheekPinchGesture?.pointerId === event.pointerId && stopCheekPinch()) scheduleMotion();
-      if (headRubGesture?.pointerId === event.pointerId && stopHeadRub()) scheduleMotion();
-    };
-    window.addEventListener('pointerup', endPeerPointer);
-    window.addEventListener('pointercancel', endPeerPointer);
-    canvas.addEventListener('lostpointercapture', (event) => {
-      const isGesture = cheekPinchGesture?.pointerId === event.pointerId || headRubGesture?.pointerId === event.pointerId;
-      if (!isGesture || (event.buttons & 1) === 0) endPeerPointer(event);
-    });
-    window.addEventListener('blur', () => resetInput());
-  }
   let hiddenLayerTimer: number | undefined;
   function syncVisibility(): void {
     window.clearTimeout(hiddenLayerTimer);

@@ -1,26 +1,15 @@
 import './petMenu.css';
-import { headphonePreference } from './accessories';
-import { renderHeadphonesMenu, type HeadphoneAction, type MenuHeadphones } from './companion/headphoneMenu';
-import { createMenuSliders, type SliderAction } from './companion/menuSliders';
+import './companion/menu.css';
+import { createMenuPreferences, type MenuPreferences } from './companion/menuPreferences';
 import type { Character } from './bearScene';
 import type { MenuActionSummary } from './characters/types';
 import { tauri, type CharacterSelection, type CharacterSelectionSnapshot, type PetPreferences } from './desktopApi';
 import { createRoomPanel, type MenuRoom } from './companion/roomPanel';
-interface PetMenuState {
+
+interface PetMenuState extends MenuPreferences {
   paused: boolean;
   teamActive?: boolean;
   partnerPresent?: boolean;
-  character: Character;
-  /** 当前戴的帽子（hat.ts 白名单里的 ID；未知值按不戴处理）。 */
-  hat?: string | null;
-  /** 上次选过的帽子款式（没选过为第一个默认：huangdi），开关重新打开时用。 */
-  hatStyle?: string | null;
-  /** 当前耳机偏好（佩戴 / 型号 / 颜色）。 */
-  headphones?: MenuHeadphones;
-  /** 当前尺寸百分比（25–150）。 */
-  scale?: number;
-  /** 当前透明度百分比（10–100）。 */
-  opacity?: number;
   /** 陪伴房间状态；中继未启动时为 null。 */
   room?: MenuRoom | null;
   /** 非空 = 从对方窗口打开的，只显示互动（揉头 / 捏脸 / 叠叠乐）。 */
@@ -29,7 +18,6 @@ interface PetMenuState {
   peerCharacter?: string | null;
   selection?: CharacterSelection;
   selectionVersion?: number;
-  isBuiltin?: boolean;
   theme?: 'warm' | 'cool';
   switchLabel?: string;
   menuActions?: readonly MenuActionSummary[];
@@ -42,13 +30,8 @@ type MenuActionPayload =
   | string
   | { interact: string }
   | { interactAction: { actionId: string; selectionVersion: number } }
-  | { hat: string }
-  | { headphones: boolean }
-  | HeadphoneAction
-  | SliderAction
   | { touchPeer: { kind: 'rub' | 'pinch' | 'headStack' } };
 type CategoryId = 'eat' | 'drink' | 'do' | 'work';
-
 
 const stage = document.querySelector<HTMLDivElement>('#menu-stage')!;
 const peerMenu = document.querySelector<HTMLDivElement>('#menu-peer')!;
@@ -66,12 +49,8 @@ const headStackInteract = document.querySelector<HTMLButtonElement>('#head-stack
 const partnerInteract = document.querySelector<HTMLButtonElement>('#partner-interact')!;
 const hatTrigger = document.querySelector<HTMLButtonElement>('#hat-trigger')!;
 const hatMenu = document.querySelector<HTMLDivElement>('#submenu-hat')!;
-const hatToggle = document.querySelector<HTMLButtonElement>('#hat-toggle')!;
-const hatOptions = document.querySelector<HTMLDivElement>('#hat-options')!;
 const headphonesTrigger = document.querySelector<HTMLButtonElement>('#headphones-trigger')!;
 const headphonesMenu = document.querySelector<HTMLDivElement>('#submenu-headphones')!;
-const headphonesToggle = document.querySelector<HTMLButtonElement>('#headphones-toggle')!;
-const headphonesOptions = document.querySelector<HTMLDivElement>('#headphones-options')!;
 const roomSection = document.querySelector<HTMLDivElement>('#room-section')!;
 const scaleTrigger = document.querySelector<HTMLButtonElement>('#scale-trigger')!;
 const scaleMenu = document.querySelector<HTMLDivElement>('#submenu-scale')!;
@@ -121,7 +100,6 @@ let activeCategory: CategoryId | null = null;
 let usingCustomInteract = false;
 let hasInteractSubmenu = true;
 let currentSelectionVersion = 0;
-let currentState: PetMenuState | null = null;
 let closeTimer: number | undefined;
 let switchTimer: number | undefined;
 let refreshInFlight: Promise<void> | null = null;
@@ -421,19 +399,6 @@ function scheduleCategorySwitch(category: CategoryId) {
   }, switchCategoryDelayMs);
 }
 
-/** 开关重新打开时戴哪款：上次选过的款式，没选过用第一个默认（皇上帽）。 */
-function rememberedHatStyle(hatStyle: unknown): string {
-  return typeof hatStyle === 'string' && hatStyle !== '' && hatStyle !== 'none' ? hatStyle : 'huangdi';
-}
-
-function applyHat(hat: unknown) {
-  const current = typeof hat === 'string' ? hat : 'none';
-  for (const item of hatMenu.querySelectorAll<HTMLButtonElement>('[data-hat]')) {
-    item.setAttribute('aria-checked', String(item.dataset.hat === current));
-  }
-}
-
-
 function applyCharacter(character: Character, teamActive = false, partnerPresent = teamActive) {
   const isBubu = character === '布布';
   const partner = isBubu ? '一二' : '布布';
@@ -452,44 +417,10 @@ function applyCharacter(character: Character, teamActive = false, partnerPresent
   exclusiveInteract.textContent = isBubu ? '抠鼻屎' : '补妆';
 }
 
-// ---- 动态子菜单（耳机 / 尺寸 / 透明度 / 房间） ----
-
-/** 子菜单里的佩戴开关 + 选项显隐：关着只留开关，打开才显示款式 / 型号与配色。 */
-function renderAccessoryMenus(state: PetMenuState): void {
-  const hatWorn = typeof state.hat === 'string' && state.hat !== 'none';
-  hatToggle.setAttribute('aria-checked', String(hatWorn));
-  hatOptions.hidden = !hatWorn;
-  const headphonesWorn = state.headphones?.enabled === true;
-  headphonesToggle.setAttribute('aria-checked', String(headphonesWorn));
-  headphonesOptions.hidden = !headphonesWorn;
-  renderHeadphonesMenu(headphonesOptions, state, applyMenuAction);
-}
-
-let preferenceQueue: Promise<void> = Promise.resolve();
-
-/** 菜单里的偏好动作走同一条串行链，保证先后顺序（滑条拖动 vs 点选帽子/耳机）。 */
-function applyMenuAction(action: MenuActionPayload): Promise<void> {
-  preferenceQueue = preferenceQueue.then(async () => {
-    try {
-      await tauri?.core.invoke('apply_pet_menu_action', { action });
-    } catch (error) {
-      console.error('菜单操作失败', error);
-    }
-  });
-  return preferenceQueue;
-}
-
-const renderSliders = createMenuSliders(() => currentState, applyMenuAction);
+const preferences = createMenuPreferences();
 const renderRoom = createRoomPanel(roomSection, refresh);
 
-function renderDynamicMenus(state: PetMenuState): void {
-  renderAccessoryMenus(state);
-  renderSliders(state);
-  renderRoom(state);
-}
-
 function applyMenuState(state: PetMenuState) {
-  currentState = state;
   currentSelectionVersion = state.selectionVersion ?? 0;
   // 对方窗口右键：切到互动面板，主菜单整组藏起来；主题跟「右键的是谁」走。
   peerMode = Boolean(state.peerId);
@@ -499,9 +430,10 @@ function applyMenuState(state: PetMenuState) {
     applyCharacter(state.peerCharacter === '布布' ? '布布' : '一二');
     return;
   }
-  renderDynamicMenus(state);
+  preferences.render(state);
+  renderRoom(state);
   const isBuiltin = state.isBuiltin !== false;
-  awayTrigger.hidden = !isBuiltin;
+  awayTrigger.hidden = hatTrigger.hidden = headphonesTrigger.hidden = !isBuiltin;
   const aiActions = isBuiltin ? state.aiActions ?? [] : [];
   interactMenu.querySelector<HTMLButtonElement>('[data-category="work"]')!.hidden = !aiActions.length;
   renderActionButtons(categoryPanels.get('work')!, aiActions);
@@ -510,20 +442,15 @@ function applyMenuState(state: PetMenuState) {
     hasInteractSubmenu = true;
     partnerHelp.hidden = false;
     interactTrigger.hidden = false;
-    hatTrigger.hidden = false;
-    headphonesTrigger.hidden = false;
     const teamActive = Boolean(state.teamActive);
     const partnerPresent = Boolean(state.partnerPresent ?? teamActive);
     applyCharacter(state.character, teamActive, partnerPresent);
-    applyHat(state.hat);
     if (state.switchLabel) switchCharacter.textContent = state.switchLabel;
     if (state.theme) document.documentElement.dataset.theme = state.theme;
     return;
   }
 
   delete document.documentElement.dataset.character;
-  hatTrigger.hidden = true;
-  headphonesTrigger.hidden = true;
   document.documentElement.dataset.theme = state.theme === 'cool' ? 'cool' : 'warm';
   switchCharacter.textContent = state.switchLabel || '切换搭档';
   partnerHelp.hidden = true;
@@ -658,21 +585,6 @@ for (const item of peerMenu.querySelectorAll<HTMLButtonElement>('[data-touch]'))
     if (kind === 'rub' || kind === 'pinch' || kind === 'headStack') dismiss({ touchPeer: { kind } });
   });
 }
-/** 帽子 / 耳机子菜单顶部的佩戴开关：关 -> 恢复上次款式 / 型号与配色（没选过用默认），开 -> 摘下。 */
-function toggleHatWear(): void {
-  if (!currentState) return;
-  const worn = typeof currentState.hat === 'string' && currentState.hat !== 'none';
-  if (worn) {
-    void applyMenuAction({ hat: 'none' });
-    return;
-  }
-  void applyMenuAction({ hat: rememberedHatStyle(currentState.hatStyle) });
-}
-
-function toggleHeadphonesWear(): void {
-  if (!currentState) return;
-  void applyMenuAction({ headphones: currentState.headphones?.enabled !== true });
-}
 
 // 只给根菜单的直接菜单项绑定点击。房间表单独立处理交互。
 const rootMenuItems = [...rootMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
@@ -700,16 +612,6 @@ customInteractMenu.addEventListener('pointerenter', () => {
   window.clearTimeout(closeTimer);
   closeTimer = undefined;
 });
-hatToggle.addEventListener('click', toggleHatWear);
-headphonesToggle.addEventListener('click', toggleHeadphonesWear);
-for (const item of hatMenu.querySelectorAll<HTMLButtonElement>('[data-hat]')) {
-  item.addEventListener('click', () => {
-    const style = item.dataset.hat;
-    if (!style) return;
-    if (currentState && typeof currentState.hat === 'string' && currentState.hat === style) return;
-    void applyMenuAction({ hat: style });
-  });
-}
 
 for (const trigger of categoryTriggers) {
   const category = trigger.dataset.category as CategoryId | undefined;
@@ -896,24 +798,8 @@ void currentWindow?.listen('pet-selection-target-changed', () => {
 }).catch(console.error);
 void currentWindow?.listen<PetPreferences>('pet-preferences', ({ payload }) => {
   if (!usingCustomInteract) void refresh().catch(console.error);
-  if (!currentState || peerMode) {
-    applyHat(payload.hat);
-    return;
-  }
-  currentState.hat = typeof payload.hat === 'string' ? payload.hat : 'none';
-  const hatEntry = payload.accessories?.['builtin:hat'];
-  if (hatEntry && typeof hatEntry.variant === 'string' && hatEntry.variant !== 'none') {
-    currentState.hatStyle = hatEntry.variant;
-  }
-  if (typeof payload.scale === 'number') currentState.scale = payload.scale;
-  if (typeof payload.opacity === 'number') currentState.opacity = payload.opacity;
-  if (payload.accessories !== undefined || typeof payload.headphones === 'boolean') {
-    const hp = headphonePreference(payload.accessories ?? {}, payload.headphones === true);
-    currentState.headphones = { enabled: hp.enabled, model: hp.model, color: hp.color ?? '' };
-  }
-  // 滑条在拖动中由控件自己持有最新值，这里不把输入框改回广播值；根菜单两行与选项立即重绘。
-  applyHat(currentState.hat);
-  renderAccessoryMenus(currentState);
+  if (peerMode) return;
+  preferences.update(payload);
   if (openSubmenuId === 'hat' || openSubmenuId === 'headphones') repositionOpenPanels(true);
 }).catch(console.error);
 void currentWindow?.listen('pet-menu-opened', () => {

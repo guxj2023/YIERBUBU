@@ -1,5 +1,4 @@
 // 状态页和测试台共用的常量。
-// 待机动作的中文名不在这里 —— 服务端随快照一起下发（idleText），两边各存一份迟早漂移。
 
 export const CHARACTERS = ['一二', '布布'];
 export const LAYOUTS = ['87', '98', '104', '108'];

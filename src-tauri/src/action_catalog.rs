@@ -1,14 +1,26 @@
 //! 主窗登记的动作独立于联机生命周期，离线菜单和重连都读同一份目录。
 use crate::character_packs::MenuActionSummary;
+use crate::desktop::Character;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::sync::Mutex;
 
 #[derive(Deserialize, Serialize)]
+enum Timing {
+    #[serde(rename = "ms")]
+    Short(u32),
+    #[serde(rename = "holdMs")]
+    Persistent(u32),
+}
+
+#[derive(Deserialize, Serialize)]
 pub struct PetAction {
     kind: String,
     label: String,
-    ms: u32,
+    #[serde(flatten)]
+    timing: Timing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    character: Option<Character>,
     #[serde(skip_serializing)]
     ai: bool,
 }
@@ -59,6 +71,8 @@ mod tests {
         catalog.replace(
             from_value(json!([
                 {"kind":"tea","label":"喝茶","ms":700,"ai":false},
+                {"kind":"nuzzle","label":"贴贴","character":"布布","ms":4500,"ai":false},
+                {"kind":"sleep","label":"睡觉","holdMs":3250,"ai":false},
                 {"kind":"wave","label":"挥手","ms":500,"ai":true}
             ]))
             .unwrap(),
@@ -72,6 +86,8 @@ mod tests {
             from_str::<Value>(&frame).unwrap(),
             json!({"t":"actionCatalog","actions":[
                 {"kind":"tea","label":"喝茶","ms":700},
+                {"kind":"nuzzle","label":"贴贴","character":"布布","ms":4500},
+                {"kind":"sleep","label":"睡觉","holdMs":3250},
                 {"kind":"wave","label":"挥手","ms":500}
             ]})
         );

@@ -662,15 +662,6 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
             MenuAction::PartnerLeave => {
                 window.emit("pet-partner-help", false)?;
             }
-            MenuAction::Hat(_)
-            | MenuAction::Headphones(_)
-            | MenuAction::HeadphoneModel(_)
-            | MenuAction::HeadphoneColor(_)
-            | MenuAction::Scale(_)
-            | MenuAction::Opacity(_)
-            | MenuAction::LeaveRoom => unreachable!(),
-            // 上面提前 return 了，到不了这里。
-            MenuAction::TouchPeer { .. } => {}
             MenuAction::Interact(interaction) => {
                 if desktop.partner_present.load(Ordering::Relaxed)
                     && matches!(
@@ -767,7 +758,16 @@ pub fn run_menu_action(app: &AppHandle, action: MenuAction) -> Result<(), String
                 reset_position(&window, desktop.size(scale))?;
                 set_visible(&window, &desktop, true)?;
             }
-            MenuAction::Quit => unreachable!(),
+            // 这些操作在获取主窗口前已处理。
+            MenuAction::Hat(_)
+            | MenuAction::Headphones(_)
+            | MenuAction::HeadphoneModel(_)
+            | MenuAction::HeadphoneColor(_)
+            | MenuAction::Scale(_)
+            | MenuAction::Opacity(_)
+            | MenuAction::LeaveRoom
+            | MenuAction::TouchPeer { .. }
+            | MenuAction::Quit => unreachable!(),
         }
         Ok(())
     };

@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod companion_tests;
 mod pet_menu;
 mod positioning;
 mod preferences;

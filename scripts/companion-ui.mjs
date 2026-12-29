@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { checkCompanionMenu } from './companion-menu-ui.mjs';
 
 // Peer window (?peer=1): remote state frames drive everything. Only the
 // desktop IPC, clock and canvas are simulated; observe the real production
@@ -92,6 +93,24 @@ function installPeerMock(restore = false) {
     check(label().startsWith('布布') && document.querySelector('#bear-scene').style.visibility !== 'hidden',
       'Restored the wrong peer for a long window ID');
     check(touches.length === 0, 'Untouched window sent a release');
+    // Dragging a peer must not wake the local pet or suppress its native mouse events.
+    const canvas = document.querySelector('#bear-scene');
+    const rect = canvas.closest('.scene-stage').getBoundingClientRect();
+    function pointer(type, dx = 0) {
+      canvas.dispatchEvent(new PointerEvent(type, {
+        pointerId: 1, isPrimary: true, pointerType: 'mouse', bubbles: true,
+        button: 0, buttons: type === 'pointercancel' ? 0 : 1,
+        clientX: rect.left + (280 + dx) * rect.width / 600,
+        clientY: rect.bottom - 330 * rect.width / 600,
+      }));
+      tick(100);
+    }
+    pointer('pointerdown');
+    pointer('pointermove', 18);
+    pointer('pointercancel');
+    check(touches.some(t => t.kind === 'rub' && t.x > 0 && t.to === peerId), 'Missing peer drag');
+    check(touches.at(-1)?.on === false && !calls.includes('set_gesture_active'), 'Peer drag did not release cleanly');
+    touches.length = 0;
     window.__peer.playTouchFromMenu('rub');
     tick(2400);
     check(touches.length > 1 && touches.every(frame => frame.target === 'peer' && frame.to === peerId),
@@ -510,10 +529,12 @@ export async function checkCompanionUI(withPage, port, baseUrl, menuMockScript) 
     await goto(baseUrl + '/index.html?peer=1');
     await evalJson('return window.runRestoredPeerChecks()');
   });
-  await withPage(port, 600, 420, menuMockScript, async ({ goto, evalJson }) => {
-    await goto(baseUrl + '/pet-menu.html');
-    await evalJson('return (' + checkRoomWrites.toString() + ')()');
-  });
+  for (const check of [checkCompanionMenu, checkRoomWrites]) {
+    await withPage(port, 600, 420, menuMockScript, async ({ goto, evalJson }) => {
+      await goto(baseUrl + '/pet-menu.html');
+      await evalJson('return (' + check.toString() + ')()');
+    });
+  }
   await withPage(port, 600, 420, menuMockScript, async page => {
     await page.goto(baseUrl + '/pet-menu.html');
     await checkRoomInput(page);

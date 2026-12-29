@@ -144,7 +144,7 @@ function createMemberCard(container, id) {
       meta.innerHTML = html;
       lastMeta = html;
     }
-    const idle = m.idle ? data.idleText?.[m.idle.kind] || ('动作 ' + m.idle.kind) : '';
+    const idle = m.idle ? m.idle.text || ('动作 ' + m.idle.kind) : '';
     if (now.textContent !== idle) now.textContent = idle;
 
     const preferences = JSON.stringify(m.preferences);

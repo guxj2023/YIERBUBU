@@ -43,17 +43,8 @@ const KEY_OPS = [
   ['A', '按 KeyA'], ['S', '按 KeyS'], ['空格', '按 Space'],
   ['回车', '按 Enter'], ['F', '按 KeyF'], ['J', '按 KeyJ'],
 ];
-const CHARACTER_ONLY = new Map([['makeup', '一二'], ['nosePick', '布布']]);
 const WALK_INTERVAL_MS = 260;
 const GESTURE_INTERVAL_MS = 90;
-// 客户端只登记短动作。持续动作由测试员定时结束，演示时长不发给客户端。
-const PERSISTENT_ACTIONS = [
-  { kind: 'fishing', label: '摸鱼', holdMs: 6000 },
-  { kind: 'phone', label: '玩手机', holdMs: 2300 },
-  { kind: 'cellExperiment', label: '做实验', holdMs: 18000 },
-  { kind: 'sleep', label: '睡觉', holdMs: 3250 },
-];
-
 const WALKS = {
   keys: (layout) => (LAYOUT_KEYS[layout] || []).map((code) => ({ t: 'op', op: '按 ' + code })),
   mouse: () => MOUSE_OPS.map(([, op]) => ({ t: 'op', op })),
@@ -511,16 +502,13 @@ function createRunner(card, { send, connected, layout }) {
   let animFrames = [];
 
   function setActions(actions) {
-    // 目录变化时结束旧轮播，单独点播的持续动作不依赖房间目录。
+    // 轮播跟随最新目录。单独点播的持续动作保留结束按钮，直到演示结束。
     if (active?.section === anims && (active.frames === animFrames || !active.frames[0].holdMs)) stopAll();
-    const short = actions.filter(action => !PERSISTENT_ACTIONS.some(p => p.kind === action.kind));
-    animFrames = short.map(action => {
-      const only = CHARACTER_ONLY.get(action.kind);
-      return only ? { ...action, label: action.label + '(' + only + ')' } : action;
-    }).concat(PERSISTENT_ACTIONS);
+    animFrames = actions;
+    anims.hidden = !actions.length && active?.section !== anims;
     anims.querySelector('.bot-pane').replaceChildren(...animFrames.map(frame => {
       const button = document.createElement('button');
-      button.textContent = frame.label;
+      button.textContent = describe(frame);
       button.dataset.anim = frame.kind;
       button.onclick = () => start(anims, [frame]);
       return button;
@@ -602,6 +590,7 @@ function createRunner(card, { send, connected, layout }) {
     if (!active) return;
     clearTimeout(active.timer);
     if (active.section === anims && active.index >= 0) send({ t: 'animOff' });
+    if (active.section === anims && !animFrames.length) anims.hidden = true;
     active = null;
     paint();
   }
@@ -632,5 +621,5 @@ function describe(frame) {
     const text = frame.op.replace(/^按 /, '');
     return /^Key[A-Z]$/.test(text) ? '按键 ' + text.slice(3) : text;
   }
-  return frame.label || frame.kind;
+  return frame.character ? frame.label + '(' + frame.character + ')' : frame.label;
 }

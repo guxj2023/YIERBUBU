@@ -234,26 +234,39 @@ test('测试员按房间发现新动作，点播、遍历和离开时同步更�
   await evaluate('document.querySelector("[data-add=bot]").click(); document.querySelector(".bot .join").click()');
   await waitFor('!!document.querySelector(".bot.live")');
   await evaluate('const panel = document.querySelector("[data-kind=anims]"); const kinds = () => Array.from(panel.querySelectorAll("[data-anim]"), b => b.dataset.anim)');
-  const persistent = ['fishing', 'phone', 'cellExperiment', 'sleep'];
+  const continuous = [
+    { kind: 'futureLoop', label: '看书', holdMs: 600 },
+    { kind: 'phone', label: '玩手机', holdMs: 2300 },
+    { kind: 'cellExperiment', label: '做实验', holdMs: 18000 },
+    { kind: 'sleep', label: '睡觉', holdMs: 3250 },
+  ];
+  const persistent = continuous.map(action => action.kind);
   assert.equal(await evaluate('document.querySelectorAll("[data-kind=anims], [data-kind=catalog]").length'), 1);
-  assert.deepEqual(await evaluate('kinds()'), persistent);
+  assert(await evaluate('panel.hidden'));
+  assert.deepEqual(await evaluate('kinds()'), []);
   const other = await joinClient(t, base, '其他房间', 'other');
   other.send(JSON.stringify({ t: 'actionCatalog', actions: [{ kind: 'other', label: '其他动作', ms: 200 }] }));
   client.send(JSON.stringify({ t: 'actionCatalog', actions: [
     { kind: 'futureAction', label: '正在挥手', ms: 350 },
     { kind: 'nextAction', label: '<b>眨眼</b>', ms: 300 },
-    { kind: 'tea', label: '品茶', ms: 200 },
-    { kind: 'sleep', label: '重复', ms: 200 },
+    { kind: 'tea', label: '品茶', ms: 200, character: '布布' },
+    ...continuous,
+    { kind: 'badTime', label: '重复', ms: 200, holdMs: 500 },
+    { kind: 'invalidLoop', label: '无效', holdMs: 0 },
+    { kind: 'longLoop', label: '超时', holdMs: 90000 },
     { kind: 'entrance', label: '进场', ms: 200 },
     { kind: 'exit', label: '退场', ms: 200 },
     { kind: 'bad id', label: '非法', ms: 300 },
     { kind: 'outOfRange', label: '超时', ms: 90000 },
   ] }));
   await waitFor('!!panel.querySelector("[data-anim=futureAction]")');
+  assert(await evaluate('!panel.hidden'));
   assert.deepEqual(await evaluate('kinds()'), ['futureAction', 'nextAction', 'tea', ...persistent]);
   assert.deepEqual(await evaluate('Array.from(panel.querySelectorAll("[data-anim]"), b => b.textContent)'),
-    ['挥手', '<b>眨眼</b>', '品茶', '摸鱼', '玩手机', '做实验', '睡觉']);
+    ['挥手', '<b>眨眼</b>', '品茶(布布)', '看书', '玩手机', '做实验', '睡觉']);
   await evaluate('panel.querySelector("[data-anim=futureAction]").click()');
+  await waitFor('!panel.classList.contains("running")');
+  await evaluate('panel.querySelector("[data-anim=futureLoop]").click()');
   await waitFor('!panel.classList.contains("running")');
   await evaluate('panel.querySelector(".run-start").click(); panel.querySelector(".run-pause").click()');
   assert.equal(await evaluate('panel.querySelector(".run-count").textContent'), '1 / 7 · 已暂停');
@@ -264,12 +277,12 @@ test('测试员按房间发现新动作，点播、遍历和离开时同步更�
     await evaluate('panel.querySelector(".run-pause").click(); panel.querySelector(".run-pause").click()');
   }
   await waitFor('!panel.classList.contains("running")');
-  for (let n = 0; n < 50 && frames.length < 13; n++) await wait(40);
+  for (let n = 0; n < 50 && frames.length < 15; n++) await wait(40);
   assert.deepEqual(frames.filter(([, on]) => on), [
-    ['futureAction', true, 350], ['futureAction', true, 350], ['nextAction', true, 300], ['tea', true, 200],
+    ['futureAction', true, 350], ['futureLoop', true, null], ['futureAction', true, 350], ['nextAction', true, 300], ['tea', true, 200],
     ...persistent.map(kind => [kind, true, null]),
   ]);
-  assert.deepEqual(frames.filter(([, on]) => !on).map(([kind]) => kind), ['futureAction', ...persistent]);
+  assert.deepEqual(frames.filter(([, on]) => !on).map(([kind]) => kind), ['futureAction', 'futureLoop', ...persistent]);
   // 离开动作没有客户端截止时间，单独点播也必须能停止。
   for (const kind of ['cellExperiment', 'sleep']) {
     await evaluate(`document.querySelector('[data-anim="${kind}"]').click()`);
@@ -282,9 +295,10 @@ test('测试员按房间发现新动作，点播、遍历和离开时同步更�
   await evaluate('panel.querySelector("[data-anim=cellExperiment]").click()');
   client.close();
   await waitFor('!panel.querySelector("[data-anim=futureAction]")');
-  assert.deepEqual(await evaluate('kinds()'), persistent);
-  assert(await evaluate('panel.classList.contains("running")'));
+  assert.deepEqual(await evaluate('kinds()'), []);
+  assert(await evaluate('!panel.hidden && panel.classList.contains("running")'));
   await evaluate('panel.querySelector(".run-stop").click()');
+  assert(await evaluate('panel.hidden'));
 });
 
 test('两个工作台的首个测试员能同时在线，不会相互顶掉', { timeout: 30000 }, async t => {

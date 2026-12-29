@@ -116,8 +116,6 @@ fn main() {
             desktop::open_pet_settings,
             desktop::open_pet_menu,
             desktop::set_pet_team_active,
-            share::copy_text,
-            share::open_download_page,
             desktop::start_pet_dragging,
             updater::check_for_updates,
             updater::get_update_state,
@@ -147,6 +145,8 @@ fn main() {
             net::commands::set_companion_headphones,
             net::commands::set_companion_music,
             desktop::register_pet_actions,
+            share::copy_text,
+            share::open_download_page,
             #[cfg(any(windows, target_os = "macos"))]
             desktop::pet_menu_state,
             #[cfg(any(windows, target_os = "macos"))]

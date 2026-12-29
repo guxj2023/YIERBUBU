@@ -8,9 +8,9 @@
  * 不碰连接生命周期。
  */
 
-const { IDLE_TEXT, LIMITS, applyState, clampCoordinate, clip, isActionId, parseActionCatalog, parseHello } = require('./protocol');
+const { LIFECYCLE, LIMITS, applyState, clampCoordinate, clip, isActionId, parseActionCatalog, parseHello } = require('./protocol');
 const {
-  broadcast, join, leave, noteEvent, rooms, send, sendTo, snapshot: roomSnapshot,
+  actionText, broadcast, join, leave, noteEvent, send, sendTo, snapshot: roomSnapshot,
 } = require('./rooms');
 
 /** 成员在 peer 帧里的样子。 */
@@ -46,8 +46,6 @@ function dropStoredAnim(member) {
   } catch { /* 坏帧当没有 */ }
 }
 
-const isAway = kind => kind === 'cellExperiment' || kind === 'sleep';
-
 /** 握手后的帧处理器。参数是 (member, frame)，member 已在房间里。 */
 const HANDLERS = {
   // 配列必须转过去 —— 对方窗口要按**我的**配列画键盘，否则我按下的键
@@ -70,7 +68,7 @@ const HANDLERS = {
     member.preferences = preferences;
     member.state = forward;
     // 重连时只有状态快照，按已播放时间恢复长动作的起点。
-    if (anim?.on && isAway(anim.kind) && anim.ms == null) {
+    if (anim?.on && !LIFECYCLE.has(anim.kind) && anim.ms == null) {
       member.idle = { kind: anim.kind, at: Date.now() - (anim.elapsed ?? 0) };
     }
     broadcast(member.room, member.connId, forward);
@@ -89,16 +87,12 @@ const HANDLERS = {
   anim(member, frame) {
     const kind = frame.kind;
     const on = Boolean(frame.on);
-    const special = kind === 'entrance' || kind === 'exit';
-    // 不认识的 kind 丢帧并落一条可见的事件 —— 上游加了动作、中继没跟上时，
-    // 状态页会直接显示「未知动作 xxx」，而不是静默吞掉。
     // 外部角色包的动作 id 走安全标识符校验后透传，和内置动作共用同一帧。
     if (!isActionId(kind)) {
       const name = typeof kind === 'string' ? kind.slice(0, LIMITS.animKind) : '';
       noteEvent(member, 'anim', `未知动作 ${name}`);
       return;
     }
-    const label = Object.hasOwn(IDLE_TEXT, kind) ? IDLE_TEXT[kind] : '';
     // 有截止时间的动作可以带 ms。原样透传 —— 由两端自己决定怎么用，
     // 中继不该替它们判断时长。
     const ms = Number.isFinite(Number(frame.ms)) && Number(frame.ms) > 0
@@ -111,19 +105,19 @@ const HANDLERS = {
     if (to != null || frame.target === 'peer') {
       if (on && to) {
         sendTo(member.room, to, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on: true, ms, target: 'peer' }));
-        noteEvent(member, 'anim', `对对方：${label || kind}`);
+        noteEvent(member, 'anim', `对对方：${actionText(member, kind)}`);
       }
       return;
     }
     // 只有本人的有效状态变化才清除旧快照。定向请求不改变发送者。
     dropStoredAnim(member);
     broadcast(member.room, member.connId, JSON.stringify({ t: 'peerAnim', id: member.id, kind, on, ms }));
-    member.idle = on && !special ? { kind, at: Date.now() } : null;
+    member.idle = on && !LIFECYCLE.has(kind) ? { kind, at: Date.now() } : null;
     // 记「他正在演什么」，中途进来的人靠它补一帧。
     // 只信 state 不够：虚拟用户根本不发 state。
     member.lastAnim = on ? { kind, ms, at: Date.now() } : null;
     // 动作只持续几秒，光靠 idle 一闪就没了。开始时往流水里落一条。
-    if (on) noteEvent(member, 'anim', label || `动作 ${kind}`);
+    if (on) noteEvent(member, 'anim', actionText(member, kind));
   },
 
   animOff(member) {
@@ -224,7 +218,7 @@ function attach(socket, { onChange, onWatch, onFrames, onInputStats, readNotes, 
         try {
           const saved = JSON.parse(wire);
           stateCarriesAnim = Boolean(saved.anim);
-          if (saved.anim?.on && isAway(saved.anim.kind) && saved.anim.ms == null && other.idle?.kind === saved.anim.kind) {
+          if (saved.anim?.on && !LIFECYCLE.has(saved.anim.kind) && saved.anim.ms == null && other.idle?.kind === saved.anim.kind) {
             saved.anim.elapsed = Math.max(0, Date.now() - other.idle.at);
             wire = JSON.stringify(saved);
           }
@@ -236,7 +230,7 @@ function attach(socket, { onChange, onWatch, onFrames, onInputStats, readNotes, 
         // 否则中途进来的人会看到一个已经演完却还在演的动作。
         // elapsed 一起带上：接收端照它对齐姿态进度（叠叠乐的转头不会从头重播）。
         const { kind, ms, at } = other.lastAnim;
-        const elapsed = ms || isAway(kind) ? Math.max(0, Date.now() - at) : null;
+        const elapsed = ms || !LIFECYCLE.has(kind) ? Math.max(0, Date.now() - at) : null;
         const remaining = ms ? Math.max(0, ms - elapsed) : null;
         send(member, JSON.stringify({ t: 'peerAnim', id: other.id, kind, on: true, ms: remaining, elapsed }));
       }

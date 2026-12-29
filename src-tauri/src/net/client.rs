@@ -1,6 +1,7 @@
 //! 客户端连接与收帧分发：WebSocket 生命周期、重连、状态广播、帧解码。
 
 use super::*;
+use crate::desktop::TouchKind;
 
 /// 本机角色、配列或帽子变了：立刻广播一次状态。
 ///
@@ -181,31 +182,20 @@ fn local_layout(app: &AppHandle) -> String {
         .unwrap_or_else(|| "87".into())
 }
 
-/// 对方窗口右键菜单里点了「揉揉头 / 捏捏脸」：只在这个窗口里播一次他自己的手势。
-///
-/// 不另造动作帧、也不直接给对方投 —— 对方窗口（local=false）本来就会在 updateInput 里
-/// 把本窗口的手势以 target=peer + to=peerId 协同给对方，所以动作只有一条，
-/// 本地渲染和远端渲染看的是同一件事。
-pub(crate) fn play_touch_from_menu(
-    app: &AppHandle,
-    kind: crate::desktop::TouchKind,
-    peer_id: &str,
-) {
-    if matches!(kind, crate::desktop::TouchKind::HeadStack) {
-        // 叠叠乐：本机的对方窗口先演；同时定向发给对方，让对方自己的主窗也演一遍
-        // （对方主窗演的时候会像本机触发一样广播 anim，本机对方窗口靠那条广播保持同节奏）。
-        call_peer(app, peer_id, "playTouchFromMenu", json!("headStack"));
+// 真人主窗可能因协作或离开而拒绝叠叠乐，等它广播动作后再演。
+// 工作台的测试员和镜像没有主窗，沿用本地预演。揉头与捏脸由本地手势同步。
+fn needs_peer_confirmation(kind: TouchKind, peer_id: &str) -> bool {
+    kind == TouchKind::HeadStack && !peer_id.starts_with("bot-") && !peer_id.starts_with("mirror-")
+}
+
+pub(crate) fn play_touch_from_menu(app: &AppHandle, kind: TouchKind, peer_id: &str) {
+    if needs_peer_confirmation(kind, peer_id) {
         if let Some(hub) = app.try_state::<Hub>() {
             let _ = hub.send_peer_action("headStack", peer_id);
         }
-        return;
+    } else {
+        call_peer(app, peer_id, "playTouchFromMenu", json!(kind));
     }
-    let kind = match kind {
-        crate::desktop::TouchKind::Rub => "rub",
-        crate::desktop::TouchKind::Pinch => "pinch",
-        crate::desktop::TouchKind::HeadStack => unreachable!(),
-    };
-    call_peer(app, peer_id, "playTouchFromMenu", json!(kind));
 }
 
 /// 往一个对方窗口注入一次 `window.__peer.<function>(args)`。
@@ -344,4 +334,16 @@ fn handle_incoming(app: &AppHandle, session: &Session, text: &str) {
         }
         _ => {}
     }
+}
+
+#[test]
+fn only_real_peer_head_stack_waits_for_confirmation() {
+    assert!(needs_peer_confirmation(TouchKind::HeadStack, "friend"));
+    for id in ["bot-1", "mirror-1"] {
+        assert!(!needs_peer_confirmation(TouchKind::HeadStack, id));
+    }
+    for kind in [TouchKind::Rub, TouchKind::Pinch] {
+        assert!(!needs_peer_confirmation(kind, "friend"));
+    }
+    assert_eq!(json!(TouchKind::HeadStack), "headStack");
 }

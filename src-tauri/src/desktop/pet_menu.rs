@@ -576,16 +576,11 @@ pub fn pet_menu_state(
         return Err("窗口无权读取快捷菜单状态".into());
     }
     let meta = resolve_active_menu_metadata(&desktop);
-    // 一次拿锁，算完两个字段。同一个 std::sync::Mutex 在一个表达式里 lock 两次会死锁。
-    let (peer_id, peer_character) = {
-        let guard = lock_unpoisoned(&desktop.pet_menu_peer);
-        let id = guard.clone();
-        let character = id.as_deref().and_then(|id| {
-            app.try_state::<crate::net::Hub>()
-                .and_then(|hub| hub.peer_character(id))
-        });
-        (id, character)
-    };
+    let peer_id = lock_unpoisoned(&desktop.pet_menu_peer).clone();
+    let hub = app.try_state::<crate::net::Hub>();
+    let peer_character = peer_id
+        .as_deref()
+        .and_then(|id| hub.as_ref()?.peer_character(id));
     let (character, hat, hat_style, scale, opacity, (hp_enabled, hp_color, hp_model)) = {
         let file = lock_unpoisoned(&desktop.file);
         let prefs = &file.saved.preferences;
@@ -598,14 +593,14 @@ pub fn pet_menu_state(
             headphone_preference(prefs),
         )
     };
-    let room = app
-        .try_state::<crate::net::Hub>()
-        .map(|hub| hub.room_menu_status());
+    let room = hub.map(|hub| hub.room_menu_status());
     Ok(PetMenuState {
         paused: desktop.paused.load(Ordering::Relaxed),
         team_active: desktop.team_active.load(Ordering::Relaxed),
         partner_present: desktop.partner_present.load(Ordering::Relaxed),
-        character: Character::from_selection(&meta.selection).unwrap_or(character),
+        character: Character::from_selection(&meta.selection)
+            // 外部角色沿用与配饰一起读取的偏好，避免再次锁定设置文件。
+            .unwrap_or(character),
         hat,
         hat_style,
         headphones: MenuHeadphones {

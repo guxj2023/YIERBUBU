@@ -1,6 +1,6 @@
 'use strict';
 
-const { IDLE_TEXT } = require('./protocol');
+const { LIFECYCLE, LIMITS } = require('./protocol');
 
 /**
  * 房间与成员。纯内存，不落盘：中继重启等于所有房间清空，
@@ -164,6 +164,19 @@ function noteEvent(member, kind, text) {
   }
 }
 
+// 优先使用发起者的名称。测试员和镜像不登记目录，借用同房间客户端的文案。
+function actionText(member, kind, roomActions) {
+  if (LIFECYCLE.has(kind)) return LIFECYCLE.get(kind);
+  let action = member.actions?.get(kind) ?? roomActions?.get(kind);
+  if (!action && !roomActions) {
+    for (const peer of rooms.get(member.room)?.values() ?? []) {
+      action = peer.actions?.get(kind);
+      if (action) break;
+    }
+  }
+  return action ? '在' + action.label : '动作 ' + kind;
+}
+
 /**
  * 给管理员工作台的快照：谁连着、在演什么、最近事件流水（含 ip / region）。
  * `notes` 是管理员给 id 写的备注表（id -> {note, updatedAt}），随快照下发，
@@ -175,7 +188,13 @@ function snapshot(startedAt, version, notes = {}) {
     const actions = new Map();
     for (const member of members.values()) {
       for (const [kind, action] of member.actions || []) {
-        if (actions.size < 64 && !actions.has(kind)) actions.set(kind, action);
+        const first = actions.get(kind);
+        if (!first) {
+          if (actions.size < LIMITS.actions) actions.set(kind, action);
+        } else if (!first.character && action.character) {
+          // 旧版先入房时可以补齐角色标记，保留首份名称和时长，不修改连接原始目录。
+          actions.set(kind, { ...first, character: action.character });
+        }
       }
     }
     list.push({
@@ -196,7 +215,7 @@ function snapshot(startedAt, version, notes = {}) {
         region: m.region,
         connectedMs: Date.now() - m.connectedAt,
         events: m.events.map((e) => ({ kind: e.kind, text: e.text, at: e.at, count: e.count || 1 })),
-        idle: m.idle,
+        idle: m.idle && { ...m.idle, text: actionText(m, m.idle.kind, actions) },
       })),
     });
   }
@@ -224,8 +243,6 @@ function snapshot(startedAt, version, notes = {}) {
     /** 版本号和启动时间跟着快照下发，工作台右上角直接显示，不用再单独问 /health。 */
     version,
     startedAt: new Date(startedAt).toISOString(),
-    /** 待机动作的中文名。页面不自带这份表，跟着服务端走就不会漂移。 */
-    idleText: IDLE_TEXT,
     uptimeMs: Date.now() - startedAt,
     rooms: list.length,
     /** 在线总数（含未加入房间的）。 */
@@ -239,6 +256,7 @@ function snapshot(startedAt, version, notes = {}) {
 }
 
 module.exports = {
+  actionText,
   broadcast,
   broadcastOnline,
   join,

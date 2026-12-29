@@ -66,14 +66,6 @@ function shortIdleAction(
   return undefined;
 }
 
-export function isAway(kind: string | null) {
-  return kind === 'cellExperiment' || kind === 'sleep';
-}
-
-export function isMenuIdle(kind: string): kind is 'phone' | 'fishing' | 'sleep' | 'cellExperiment' {
-  return kind === 'fishing' || kind === 'phone' || isAway(kind);
-}
-
 export function isShortIdle(kind: string): kind is ShortIdleKind {
   return shortIdleAction(kind) !== undefined;
 }
